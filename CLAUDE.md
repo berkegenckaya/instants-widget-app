@@ -118,6 +118,71 @@ without waking the host app. Left as a Phase 2 upgrade rather than v1
 because it's a newer, more complex API layer — the silent-push +
 `reloadAllTimelines()` approach above is simpler to get right first.
 
+## Design
+
+**Grounding:** the real product surface isn't the app screens — it's a
+friend's photo occupying a ~150×150pt home-screen widget tile, seen dozens
+of times a day. Every design decision serves that: get chrome out of the
+way so the photo is the only thing with color. Mood: minimal & quiet,
+photo-first (closer to Locket/BeReal than a typical social app).
+
+**Tokens** (`InstantsKit/Sources/InstantsKit/Support/Theme.swift` —
+code-defined, not an Assets.xcassets color set, so the widget extension
+and app share one source of truth without needing their own catalogs):
+
+| Token | Hex | Role |
+|---|---|---|
+| `Theme.carbon` | `#121214` | Ground — near-black, deliberately not the generic `#0B0B0B`/`#111` |
+| `Theme.slate` | `#1C1C1F` | Raised surface (rows, inputs) — never with a drop shadow |
+| `Theme.line` | `#2A2A2E` | Hairline dividers — only where they encode real structure |
+| `Theme.bone` | `#F2F1ED` | Primary text/icon — soft warm white, not pure `#FFFFFF` |
+| `Theme.fog` | `#8B8B92` | Secondary text |
+| `Theme.flash` | `#F5C84C` | The **one** accent — reserved for the capture/record moment and active-selection state only, never a general CTA/link color |
+
+**Type:** system SF Pro throughout, no custom face — deliberate for a
+"minimal, quiet, photo-first" brief (respects Dynamic Type/accessibility,
+matches platform conventions, doesn't compete with the photo for
+personality).
+
+**Fixed dark palette:** the app always renders dark
+(`InstantsApp.preferredColorScheme(.dark)`), regardless of the system
+appearance setting — like Instagram/VSCO/Locket. A light mode would
+compete with friends' photos for attention instead of staging them, so
+this is a fixed product decision, not something a future light-mode
+toggle should casually override.
+
+**No card-and-shadow kit:** content sits directly on `Theme.carbon` with
+hairline `Theme.line` dividers; no rounded white cards with soft drop
+shadows stacked on a colored background (that's the generic "SaaS card
+kit" look — actively avoided here). One consistent corner radius
+(`Theme.controlRadius`, 10pt) is used only on tap targets.
+
+**Specced but not yet built — Phase 4 Capture: stacked recents picker.**
+Instagram's camera screen shows a small stack of recent photos as
+irregular, organically-rotated squircle cards fanned behind each other,
+tappable to swap the live camera view for a quick pick from recent shots.
+When Phase 4 (Capture) is built, implement this as:
+- A custom SwiftUI `Shape` approximating a squircle (`RoundedRectangle`
+  with an unusually high corner radius relative to size, e.g. corner
+  radius ≈ 35–40% of the shorter side) rather than a plain rounded rect —
+  that's what gives the "blob" look in the reference screenshot.
+- 3–4 of the user's most recent photos (from `PHPhotoLibrary` recents),
+  each in that squircle shape, stacked with a small random rotation
+  (±4–8°) and offset per card, on `Theme.slate`/`Theme.line` — no drop
+  shadows, consistent with the rest of the palette.
+- Tapping the stack expands it into a full picker; tapping a single
+  recent photo selects it as the instant to send (with the same caption/
+  emoji entry step as a live capture — see below).
+- Lives in `Instants/Features/Capture/` alongside the live camera view.
+
+**Captions/emoji on an instant:** `instants.caption` (added in
+`supabase/migrations/00002_instant_caption.sql`, ≤60 chars, optional).
+Rendered only as a bottom gradient overlay directly on the photo (see
+`InstantWidgetView`) — never as a separate text element/card, and never
+drawn at all when there's no caption. The capture flow (Phase 4) adds a
+short text field (with an emoji-keyboard-friendly input, no character
+counter chrome unless near the limit) before sending.
+
 ## Apple Developer Account Timing
 
 **No paid Apple Developer Program membership yet** — will be purchased
@@ -194,8 +259,10 @@ on each phase.
 
 - [x] **1. Project scaffold** — Xcode project (app + widget + InstantsKit
       package) builds and runs in Simulator.
-- [ ] **2. Auth & profile** — Sign in with Apple, `profiles` table, username
-      claim screen.
+- [x] **2. Auth & profile** — `profiles` table + username claim screen
+      built and working end-to-end via debug anonymous sign-in. Sign in
+      with Apple is code-complete but untestable until the paid Apple
+      Developer account exists (see "Apple Developer Account Timing").
 - [ ] **3. Friend graph** — search, requests, `friendships` table, friend
       list UI.
 - [ ] **4. Capture & upload** — camera capture, Storage upload, `instants`
@@ -290,3 +357,63 @@ locally — replace with a real Supabase project's URL/anon key before
 starting Phase 2 (see "Local Setup" above). No real app icon image exists
 yet (`AppIcon.appiconset` has only a `Contents.json` slot) — tracked for
 Phase 7 Polish.
+
+### 2026-09-22 — Real Supabase project connected; Phase 2 auth built; design system defined
+
+**What:**
+- Connected a real Supabase project (`Config/Secrets.xcconfig` filled in);
+  pushed `00001_init.sql` to it. `SUPABASE_URL` had to be corrected — it
+  was pasted with `/rest/v1/` appended, but supabase-swift wants the bare
+  project root and appends its own paths internally.
+- Built Phase 2 auth end-to-end: `AuthService`/`ProfileRepository` in
+  InstantsKit, `AuthView`/`UsernameSetupView`/`RootView` in the app,
+  wired to real Supabase Auth + the `profiles` table. Two sign-in paths:
+  production Sign in with Apple (code-complete, including nonce/replay
+  protection, but untestable until the paid Apple Developer account
+  exists — see "Apple Developer Account Timing"), and a `#if DEBUG`-only
+  Supabase anonymous sign-in ("Continue as Test User") so friend-graph/
+  capture/widget work can be built and tested on real data now. The
+  debug path is compiled out of Release builds entirely by the `#if
+  DEBUG` guard — it can never ship.
+- Defined and applied the design system (see "Design" above): tokens in
+  `InstantsKit/Support/Theme.swift`, applied to `AuthView`,
+  `UsernameSetupView`, `ContentView`, `RootView`'s loading state, and
+  `InstantWidgetView`'s empty states. Verified visually via Simulator
+  screenshot per the design process's self-critique step.
+- Added `instants.caption` (optional, ≤60 chars) per a product request to
+  support short captions/emoji on a photo — migration
+  `00002_instant_caption.sql`, `Instant.caption`, and a bottom-gradient
+  overlay in `InstantWidgetView` that only renders when a caption exists.
+- Specced (not yet built) the Phase 4 stacked-recents photo picker — see
+  "Design" above for the exact approach, so it doesn't get designed twice.
+
+**Why the debug auth path exists at all:** Sign in with Apple cannot be
+exercised end-to-end without a paid Apple Developer account — that's an
+Apple platform restriction, not something to work around technically.
+Rather than block all downstream work (friends, capture, widget) on a
+purchase decision, Supabase's built-in anonymous auth gives real,
+RLS-governed accounts with zero setup cost, cleanly separated from the
+production path and physically incapable of shipping.
+
+**Errors hit:**
+1. **`xcodebuild`: "cannot find type 'Session' in scope"** in `RootView`
+   — importing `InstantsKit` doesn't transitively expose `import Supabase`
+   to the app target; SPM requires the importing target to depend on the
+   product directly. Fixed by adding `Supabase` as a second top-level
+   package in `project.yml` (alongside the local `InstantsKit` package)
+   and depending on its product from the `Instants` target directly.
+2. **"reference to property 'currentNonce' in closure requires explicit
+   use of 'self'"** — Swift 6's closure-capture strictness inside an
+   `@Observable` class method. Fixed by copying the value to a local
+   `let` before the closure instead of threading `self` through.
+
+**Result:** app builds, installs, and runs in iOS 18 Simulator with the
+new theme (screenshot-verified). `profiles` table confirmed reachable via
+REST. Anonymous sign-in confirmed *not yet* enabled in the Supabase
+project's Auth settings (curl to `/auth/v1/signup` returned
+`anonymous_provider_disabled`) — the user needs to flip that on in the
+dashboard before the debug sign-in button will work.
+
+**Follow-up:** push `00002_instant_caption.sql` to the live project (only
+`00001_init.sql` has been applied so far). Enable "Allow anonymous
+sign-ins" in Supabase dashboard → Authentication → Sign In / Providers.

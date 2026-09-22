@@ -1,0 +1,68 @@
+import SwiftUI
+import InstantsKit
+import Supabase
+
+/// Routes between sign-in, username setup, and the signed-in app based on
+/// Supabase's auth state. Listens to `authStateChanges` (rather than
+/// checking once) so it reacts correctly to both sign-in and sign-out,
+/// and to session restoration from the Keychain on cold launch.
+struct RootView: View {
+    private enum Stage {
+        case loading
+        case needsAuth
+        case needsUsername
+        case ready(Profile)
+    }
+
+    @State private var stage: Stage = .loading
+
+    var body: some View {
+        Group {
+            switch stage {
+            case .loading:
+                ZStack {
+                    Theme.carbon.ignoresSafeArea()
+                    ProgressView().tint(Theme.bone)
+                }
+            case .needsAuth:
+                AuthView()
+            case .needsUsername:
+                UsernameSetupView { profile in
+                    stage = .ready(profile)
+                }
+            case .ready:
+                ContentView()
+            }
+        }
+        .task {
+            for await (_, session) in SupabaseService.shared.client.auth.authStateChanges {
+                await refreshStage(session: session)
+            }
+        }
+    }
+
+    private func refreshStage(session: Session?) async {
+        guard session != nil else {
+            stage = .needsAuth
+            return
+        }
+        do {
+            if let profile = try await ProfileRepository.shared.fetchOwnProfile() {
+                stage = .ready(profile)
+            } else {
+                stage = .needsUsername
+            }
+        } catch {
+            // No profile row yet reads as "not found" via PostgREST, not
+            // always a thrown error — but a real fetch failure (e.g.
+            // network) also has to land somewhere. Treat it the same as
+            // "needs username" so the user isn't stuck on a spinner; the
+            // claim step will surface any real error.
+            stage = .needsUsername
+        }
+    }
+}
+
+#Preview {
+    RootView()
+}

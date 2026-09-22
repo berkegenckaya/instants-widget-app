@@ -10,10 +10,33 @@ struct InstantWidgetView: View {
            let fileName = friendInstant.cachedImageFileName,
            let data = ImageCache.data(forFileName: fileName),
            let uiImage = UIImage(data: data) {
-            Image(uiImage: uiImage)
-                .resizable()
-                .scaledToFill()
-                .containerBackground(.black, for: .widget)
+            ZStack(alignment: .bottom) {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+
+                // Caption/emoji, if the friend added one — the only text
+                // ever drawn over a photo, and only when there's real
+                // content to show. See CLAUDE.md "Design" for why the
+                // photo otherwise carries zero chrome.
+                if let caption = friendInstant.instant?.caption, !caption.isEmpty {
+                    Text(caption)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.bone)
+                        .lineLimit(2)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            LinearGradient(
+                                colors: [.black.opacity(0), .black.opacity(0.55)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                }
+            }
+            .containerBackground(.black, for: .widget)
         } else if let friendInstant = entry.friendInstant {
             // Friend chosen, but no photo cached yet.
             emptyState(text: "Waiting for\n\(friendInstant.friend.username)'s\nfirst instant")
@@ -24,15 +47,15 @@ struct InstantWidgetView: View {
     }
 
     private func emptyState(text: String) -> some View {
-        VStack {
+        VStack(spacing: 6) {
             Image(systemName: "person.crop.circle.dashed")
-                .font(.title)
+                .font(.title2)
             Text(text)
                 .font(.caption)
                 .multilineTextAlignment(.center)
         }
-        .foregroundStyle(.secondary)
-        .containerBackground(.fill.tertiary, for: .widget)
+        .foregroundStyle(Theme.fog)
+        .containerBackground(Theme.slate, for: .widget)
     }
 }
 

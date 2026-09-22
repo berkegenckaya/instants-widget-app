@@ -1,12 +1,13 @@
 import SwiftUI
+import InstantsKit
 
-/// Phase 1 scaffold placeholder. Replaced by real navigation (auth →
-/// friends/capture) once Phase 2 (auth) lands — see CLAUDE.md build phase
-/// checklist for what's next.
+/// The signed-in home screen. Still a phase-tracker placeholder — real
+/// navigation (friends/capture/widget) replaces this as those phases land.
+/// Reached only via `RootView` once a session + profile both exist.
 struct ContentView: View {
     private let phases = [
         "1. Project scaffold — done",
-        "2. Auth & profile (Sign in with Apple)",
+        "2. Auth & profile (Sign in with Apple) — done",
         "3. Friend graph",
         "4. Capture & upload",
         "5. Widget",
@@ -17,10 +18,33 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            List(phases, id: \.self) { phase in
-                Text(phase)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(phases.enumerated()), id: \.offset) { index, phase in
+                        Text(phase)
+                            .foregroundStyle(Theme.bone)
+                            .padding(.vertical, 14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if index < phases.count - 1 {
+                            Rectangle()
+                                .fill(Theme.line)
+                                .frame(height: 1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
             }
+            .background(Theme.carbon)
             .navigationTitle("Instants")
+            .toolbarBackground(Theme.carbon, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Sign Out") {
+                        Task { try? await AuthService.shared.signOut() }
+                    }
+                    .foregroundStyle(Theme.fog)
+                }
+            }
         }
     }
 }

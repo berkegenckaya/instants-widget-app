@@ -5,22 +5,32 @@ import Foundation
 /// Locket-style "always shows their newest photo" model described in the
 /// plan's Data Model section.
 public struct Instant: Codable, Identifiable, Hashable, Sendable {
+    /// Server-enforced max length — keep in sync with the
+    /// `instants_caption_length` check constraint in the migration.
+    public static let maxCaptionLength = 60
+
     public let id: UUID
     public let userID: UUID
     public var storagePath: String
+    /// Optional short caption or emoji, shown as an overlay at the bottom
+    /// of the photo — never as a separate text element. Nil/empty means
+    /// no overlay is drawn at all.
+    public var caption: String?
     public var createdAt: Date
 
     public enum CodingKeys: String, CodingKey {
         case id
         case userID = "user_id"
         case storagePath = "storage_path"
+        case caption
         case createdAt = "created_at"
     }
 
-    public init(id: UUID, userID: UUID, storagePath: String, createdAt: Date = .now) {
+    public init(id: UUID, userID: UUID, storagePath: String, caption: String? = nil, createdAt: Date = .now) {
         self.id = id
         self.userID = userID
         self.storagePath = storagePath
+        self.caption = caption
         self.createdAt = createdAt
     }
 }

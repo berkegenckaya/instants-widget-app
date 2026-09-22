@@ -16,6 +16,14 @@ configFiles:
 packages:
   InstantsKit:
     path: InstantsKit
+  # Also declared as a top-level package (not just InstantsKit's own
+  # dependency) because SPM doesn't transitively expose a package's
+  # dependencies for `import` in a target that only depends on InstantsKit
+  # — the app/widget targets that need `import Supabase` directly (e.g. for
+  # the `Session` type) must depend on this product explicitly too.
+  Supabase:
+    url: https://github.com/supabase/supabase-swift.git
+    from: 2.24.0
 
 targets:
   Instants:
@@ -38,6 +46,8 @@ targets:
     dependencies:
       - package: InstantsKit
         product: InstantsKit
+      - package: Supabase
+        product: Supabase
       - target: InstantsWidgetExtension
         embed: true
 
