@@ -1,0 +1,10 @@
+// Settings shared by the app and widget extension targets.
+#include "Secrets.xcconfig"
+
+IPHONEOS_DEPLOYMENT_TARGET = 18.0
+SWIFT_VERSION = 5.0
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+// No paid Apple Developer account yet (see CLAUDE.md "Apple Developer
+// Account Timing") — leave DEVELOPMENT_TEAM blank and pick your personal
+// team in Xcode's Signing & Capabilities tab until you enroll.

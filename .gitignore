@@ -1,0 +1,21 @@
+# Xcode
+Instants.xcodeproj
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.build/
+
+# Secrets — see Config/Secrets.xcconfig.example for the template
+Config/Secrets.xcconfig
+
+# Swift Package Manager
+InstantsKit/.build/
+InstantsKit/.swiftpm/
+.swiftpm/
+
+# Supabase local dev
+supabase/.branches
+supabase/.temp
+
+# macOS
+.DS_Store

@@ -1,0 +1,35 @@
+import Foundation
+
+/// Central place for identifiers shared across the app target, the widget
+/// extension, and this package. Nothing secret lives here — actual Supabase
+/// credentials are injected at build time via Config/Secrets.xcconfig (see
+/// CLAUDE.md "Local Setup"), never hardcoded or committed.
+public enum AppConfig {
+    /// Must match the App Group capability enabled on both the app and
+    /// widget extension targets in project.yml, and in App Store Connect
+    /// once a paid Apple Developer account exists (see plan's "Apple
+    /// Developer Account Timing").
+    public static let appGroupIdentifier = "group.com.instants.app"
+
+    /// Supabase project URL, read from Info.plist (injected from
+    /// Config/Secrets.xcconfig via $(SUPABASE_URL) at build time).
+    public static var supabaseURL: URL {
+        guard
+            let value = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
+            let url = URL(string: value)
+        else {
+            fatalError("SUPABASE_URL missing from Info.plist — copy Config/Secrets.xcconfig.example to Config/Secrets.xcconfig and fill it in. See CLAUDE.md Local Setup.")
+        }
+        return url
+    }
+
+    /// Supabase anon (public) key — safe to ship in the client because RLS
+    /// enforces access control server-side; still kept out of source control
+    /// via xcconfig so it's easy to rotate per-environment (dev vs prod).
+    public static var supabaseAnonKey: String {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String, !value.isEmpty else {
+            fatalError("SUPABASE_ANON_KEY missing from Info.plist — see CLAUDE.md Local Setup.")
+        }
+        return value
+    }
+}
