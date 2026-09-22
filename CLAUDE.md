@@ -265,8 +265,11 @@ on each phase.
       Developer account exists (see "Apple Developer Account Timing").
 - [x] **3. Friend graph** — search, requests, `friendships` table, friend
       list UI. Verified end-to-end against the live database.
-- [ ] **4. Capture & upload** — camera capture, Storage upload, `instants`
-      insert.
+- [~] **4. Capture & upload** — camera capture, recents picker, Storage
+      upload, `instants` insert all built. Blocked on: pushing
+      `00003_storage_delete_policy.sql` (a real RLS bug found during
+      verification — see changelog) and a from-Xcode visual pass on the
+      recents stack (Simulator CLI automation couldn't complete this one).
 - [ ] **5. Widget** — real data flowing into `InstantTimelineProvider` via
       the App Group cache (currently wired but empty).
 - [ ] **6. Push-driven freshness** — `notify-friends` Edge Function, APNs,
@@ -460,3 +463,65 @@ it works end-to-end against the real database, not just in theory.
 
 **Result:** `xcodebuild build` succeeds for Simulator with the new
 Friends feature included.
+
+### 2026-09-22 — Phase 4: capture & upload, plus the stacked recents picker
+
+**What:** `InstantRepository` in InstantsKit (`postInstant(imageData:
+caption:)` — deletes the previous instant's row + Storage object, uploads
+the new photo, inserts the new row; see "Data model" for why v1 keeps
+only one instant per user). `CaptureView` in the app, built from several
+small pieces: `CameraController` (AVFoundation live capture, real-device
+only), `CameraPreviewView` (the `UIViewRepresentable` bridge SwiftUI needs
+for `AVCaptureVideoPreviewLayer`), `RecentPhotosProvider` (Photos
+framework fetch of recent camera-roll photos), and `RecentPhotosStack`
+(the Instagram-style organic squircle stack, built with
+`UnevenRoundedRectangle` and fixed deterministic rotation/offset/radius
+per stack position — never randomized inline in `body`, which would
+jitter on every redraw). A review step lets the caption (from Phase 3's
+schema addition) be added before sending. Wired into `ContentView` as a
+fourth `Route` case.
+
+**Why the fallback matters:** the Simulator has no camera, so
+`CaptureView` shows a "no camera here" message and leans entirely on the
+recents picker in that case — this isn't a stub, it's the real fallback
+path a production build also takes on, e.g., an iPad without a rear
+camera.
+
+**Real bug found and fixed by verifying against the live project:**
+`InstantRepository.postInstant()`'s cleanup step (delete the previous
+photo's Storage object before uploading the new one) was silently doing
+nothing — `storage.objects` in `00001_init.sql` only had `INSERT` and
+`SELECT` RLS policies, no `DELETE`. Supabase Storage's bulk-delete
+endpoint doesn't error when RLS blocks it; it returns 200 with an empty
+result ("nothing matched"), so the bug produced no error anywhere, just
+silently leaking every previous photo in Storage forever. Caught by
+scripting the exact same upload → replace → verify sequence
+`postInstant()` performs via curl against the live project, then checking
+the old object was still fetchable when it shouldn't have been. Fixed by
+`00003_storage_delete_policy.sql`, adding the missing `DELETE` policy
+(same folder-ownership check as the existing `INSERT`/`SELECT` ones).
+**This migration has not been pushed to the live project yet — needs to
+be run the same way as the previous two** (SQL Editor, paste, run) before
+Phase 4 is fully closed out.
+
+**Simulator automation limitation hit while verifying (not a code bug):**
+a `RecentPhotosProvider` photo request, launched via `xcrun simctl
+launch` from the terminal, failed every image request with
+`PHPhotosErrorDomain Code=3303 "No resource found matching image request
+spec"` — despite `PHPhotoLibrary` reporting the correct authorization
+status and the correct asset count, and despite the system Photos app
+(opened directly in the same Simulator) rendering every one of those same
+assets perfectly fine. This points to the Simulator's photod XPC service
+handling a `simctl launch`-started process differently than one attached
+via Xcode's own Run — a CLI-automation quirk, not an app bug. **Actual
+visual verification of the recents stack needs to happen by running from
+Xcode directly (Cmd+R)** — this is worth doing once to confirm, since the
+automated path here couldn't close the loop on it the way it could for
+every other feature so far.
+
+**Result:** `xcodebuild build` succeeds; the "no camera" Simulator
+fallback screenshot-verified; the underlying upload/replace logic
+verified end-to-end against live Supabase Storage + the `instants` table
+via curl (which is what surfaced the RLS bug above) — pending the
+DELETE-policy migration being pushed and a from-Xcode visual pass on the
+recents stack.

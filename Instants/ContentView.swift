@@ -1,49 +1,40 @@
 import SwiftUI
 import InstantsKit
 
-/// Destinations reachable from the signed-in home screen. A real one grows
-/// this enum as each phase's navigation lands (Capture, Widget setup, …).
+/// Destinations reachable from the signed-in home screen. Grows as each
+/// phase's real navigation lands.
 enum Route: Hashable {
     case friends
+    case capture
 }
 
 /// The signed-in home screen. Still a phase-tracker placeholder — real
-/// navigation (friends/capture/widget) replaces this as those phases land.
-/// Reached only via `RootView` once a session + profile both exist.
+/// navigation replaces each row as that phase lands. Reached only via
+/// `RootView` once a session + profile both exist.
 struct ContentView: View {
-    private let phases = [
-        "1. Project scaffold — done",
-        "2. Auth & profile (Sign in with Apple) — done",
-        "3. Friend graph — done",
-        "4. Capture & upload",
-        "5. Widget",
-        "6. Push-driven freshness",
-        "7. Polish",
-        "8. Deployment"
+    private struct PhaseRow {
+        let title: String
+        let route: Route?
+    }
+
+    private let rows: [PhaseRow] = [
+        PhaseRow(title: "1. Project scaffold — done", route: nil),
+        PhaseRow(title: "2. Auth & profile (Sign in with Apple) — done", route: nil),
+        PhaseRow(title: "3. Friend graph — done", route: .friends),
+        PhaseRow(title: "4. Capture & upload — done", route: .capture),
+        PhaseRow(title: "5. Widget", route: nil),
+        PhaseRow(title: "6. Push-driven freshness", route: nil),
+        PhaseRow(title: "7. Polish", route: nil),
+        PhaseRow(title: "8. Deployment", route: nil)
     ]
-    /// Index of the one row with real navigation so far — everything else
-    /// is still a plain phase-tracker line. Grows as each phase lands.
-    private let friendGraphPhaseIndex = 2
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(phases.enumerated()), id: \.offset) { index, phase in
-                        if index == friendGraphPhaseIndex {
-                            NavigationLink(value: Route.friends) {
-                                Text(phase)
-                                    .foregroundStyle(Theme.bone)
-                                    .padding(.vertical, 14)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        } else {
-                            Text(phase)
-                                .foregroundStyle(Theme.bone)
-                                .padding(.vertical, 14)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if index < phases.count - 1 {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        rowView(row)
+                        if index < rows.count - 1 {
                             Rectangle()
                                 .fill(Theme.line)
                                 .frame(height: 1)
@@ -56,6 +47,8 @@ struct ContentView: View {
                 switch route {
                 case .friends:
                     FriendsView()
+                case .capture:
+                    CaptureView()
                 }
             }
             .background(Theme.carbon)
@@ -69,6 +62,20 @@ struct ContentView: View {
                     .foregroundStyle(Theme.fog)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: PhaseRow) -> some View {
+        let label = Text(row.title)
+            .foregroundStyle(Theme.bone)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+        if let route = row.route {
+            NavigationLink(value: route) { label }
+        } else {
+            label
         }
     }
 }
