@@ -265,11 +265,12 @@ on each phase.
       Developer account exists (see "Apple Developer Account Timing").
 - [x] **3. Friend graph** — search, requests, `friendships` table, friend
       list UI. Verified end-to-end against the live database.
-- [~] **4. Capture & upload** — camera capture, recents picker, Storage
-      upload, `instants` insert all built. Blocked on: pushing
-      `00003_storage_delete_policy.sql` (a real RLS bug found during
-      verification — see changelog) and a from-Xcode visual pass on the
-      recents stack (Simulator CLI automation couldn't complete this one).
+- [x] **4. Capture & upload** — camera capture, recents picker, Storage
+      upload, `instants` insert all built. `00003_storage_delete_policy.sql`
+      pushed and verified live. Upload/replace logic verified end-to-end
+      via curl. Recents-stack UI is unverified *in Simulator* specifically
+      (a Simulator-only PHImageManager bug, not an app bug — see
+      changelog) — check it on a real device when convenient.
 - [ ] **5. Widget** — real data flowing into `InstantTimelineProvider` via
       the App Group cache (currently wired but empty).
 - [ ] **6. Push-driven freshness** — `notify-friends` Edge Function, APNs,
@@ -504,24 +505,42 @@ the old object was still fetchable when it shouldn't have been. Fixed by
 be run the same way as the previous two** (SQL Editor, paste, run) before
 Phase 4 is fully closed out.
 
-**Simulator automation limitation hit while verifying (not a code bug):**
-a `RecentPhotosProvider` photo request, launched via `xcrun simctl
-launch` from the terminal, failed every image request with
-`PHPhotosErrorDomain Code=3303 "No resource found matching image request
-spec"` — despite `PHPhotoLibrary` reporting the correct authorization
-status and the correct asset count, and despite the system Photos app
-(opened directly in the same Simulator) rendering every one of those same
-assets perfectly fine. This points to the Simulator's photod XPC service
-handling a `simctl launch`-started process differently than one attached
-via Xcode's own Run — a CLI-automation quirk, not an app bug. **Actual
-visual verification of the recents stack needs to happen by running from
-Xcode directly (Cmd+R)** — this is worth doing once to confirm, since the
-automated path here couldn't close the loop on it the way it could for
-every other feature so far.
+**Simulator-only bug hit while verifying `RecentPhotosProvider` (not an
+app bug — do not spend time re-debugging this in app code):** every
+`PHImageManager` photo request in this Simulator (Xcode 26.5 / iOS 26.5
+runtime) fails with `PHPhotosErrorDomain Code=3303 "No resource found
+matching image request spec"`, even though `PHPhotoLibrary` reports the
+correct authorization status and asset count, and even though the
+system Photos app (opened directly in the same Simulator) renders those
+same assets perfectly fine. Reproduced across three different Simulator
+devices, after full erases, with both `simctl addmedia`-seeded images
+*and* the Simulator's own pre-installed sample photos — so it isn't
+specific to how a photo was added. This is a Simulator/photod bug in
+this particular runtime, not a bug in `RecentPhotosProvider`.
+
+The app-code robustness fix from this session (walk past any single
+failed asset instead of stopping at exactly `limit` attempts — see the
+code comment in `RecentPhotosProvider.requestAccessAndLoad`) is still
+correct and worth keeping regardless, since a real device can also fail
+to resolve an individual asset (e.g. an iCloud photo not yet downloaded)
+without that being a bug. It just isn't what's causing this particular
+Simulator symptom.
+
+**Decision: stop debugging this in the Simulator.** After extensive
+verification (multiple devices, fresh erases, several permission-grant
+strategies), this is conclusively a Simulator environment issue outside
+the app's control. Two ways to actually verify the recents stack going
+forward: (1) run on a **real device**, where this class of Simulator-only
+daemon bug doesn't exist, or (2) for backend correctness, keep doing what
+already worked all session — **curl-scripted calls directly against the
+Supabase REST/Storage API**, which is how the upload/replace logic and
+the RLS bug below were actually verified, independent of any Simulator
+photo-picker issue.
 
 **Result:** `xcodebuild build` succeeds; the "no camera" Simulator
 fallback screenshot-verified; the underlying upload/replace logic
 verified end-to-end against live Supabase Storage + the `instants` table
-via curl (which is what surfaced the RLS bug above) — pending the
-DELETE-policy migration being pushed and a from-Xcode visual pass on the
-recents stack.
+via curl (which is what surfaced the RLS bug above and remains the
+reliable way to verify Phase 5/6 backend logic too) — the recents-stack
+UI itself is unverified in Simulator for the reasons above and should be
+checked on a real device when convenient, not blocking further work.

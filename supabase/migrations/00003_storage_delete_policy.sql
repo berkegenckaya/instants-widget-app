@@ -14,3 +14,4 @@ create policy "users can delete their own instant photos"
         bucket_id = 'instant-photos'
         and (storage.foldername(name))[1] = auth.uid()::text
     );
+

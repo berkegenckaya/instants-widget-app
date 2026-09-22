@@ -4,8 +4,9 @@ import Observation
 
 /// Loads a handful of the user's most recent camera-roll photos for the
 /// stacked recents picker (see CLAUDE.md "Design" for the spec). Requires
-/// Photos read access — the Simulator ships a small synthetic photo
-/// library, so this is testable there too, unlike the live camera.
+/// Photos read access. Verify this on a real device, not the Simulator —
+/// see CLAUDE.md changelog for a Simulator-specific PHImageManager bug
+/// that makes every photo request fail there regardless of app code.
 @MainActor
 @Observable
 final class RecentPhotosProvider {
@@ -28,12 +29,20 @@ final class RecentPhotosProvider {
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         let result = PHAsset.fetchAssets(with: .image, options: options)
 
+        // Walk newest-first until we have `limit` photos that actually
+        // resolved, rather than stopping after exactly `limit` attempts.
+        // A single asset can fail to produce an image (an iCloud asset
+        // not yet downloaded, or — as hit during development, see
+        // CLAUDE.md changelog — a Simulator-seeded test image with no
+        // resolvable resource) without that breaking the whole picker.
         var items: [RecentPhoto] = []
-        for index in 0..<min(limit, result.count) {
+        var index = 0
+        while items.count < limit && index < result.count {
             let asset = result.object(at: index)
             if let image = await thumbnail(for: asset) {
                 items.append(RecentPhoto(id: asset.localIdentifier, asset: asset, thumbnail: image))
             }
+            index += 1
         }
         thumbnails = items
     }
