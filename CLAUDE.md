@@ -271,8 +271,10 @@ on each phase.
       via curl. Recents-stack UI is unverified *in Simulator* specifically
       (a Simulator-only PHImageManager bug, not an app bug — see
       changelog) — check it on a real device when convenient.
-- [ ] **5. Widget** — real data flowing into `InstantTimelineProvider` via
-      the App Group cache (currently wired but empty).
+- [x] **5. Widget** — `FriendInstantsSyncService` populates the App Group
+      cache with real friends/photos; data path verified end-to-end via
+      curl (byte-exact download match). Actual widget-tile rendering on a
+      home screen is unverified in Simulator — check on a real device.
 - [ ] **6. Push-driven freshness** — `notify-friends` Edge Function, APNs,
       silent-push handler in the app.
 - [ ] **7. Polish** — privacy manifest, real app icon, empty states, error
@@ -544,3 +546,52 @@ via curl (which is what surfaced the RLS bug above and remains the
 reliable way to verify Phase 5/6 backend logic too) — the recents-stack
 UI itself is unverified in Simulator for the reasons above and should be
 checked on a real device when convenient, not blocking further work.
+
+### 2026-09-22 — Pushed to GitHub
+
+Created a private GitHub repo (`berkegenckaya/instants-widget-app`) and
+pushed the existing history via `gh repo create --source=. --remote=origin`.
+Confirmed `Config/Secrets.xcconfig` never entered git history (only
+`Secrets.xcconfig.example` is tracked) before pushing.
+
+### 2026-09-22 — Phase 5: widget (real data via the App Group cache)
+
+**What:** `FriendInstantsSyncService` in InstantsKit — the piece that
+turns the widget from "wired but empty" (Phase 1) into something showing
+real data. It fetches the signed-in user's accepted friends, queries
+`instants` for all of them in one `user_id in (...)` call, downloads each
+photo via a short-lived Storage signed URL, caches it via `ImageCache`,
+and writes the combined `[FriendInstant]` (including friends with no
+photo yet, so the widget's `FriendPickerIntent` can still list them) to
+`AppGroupStore`. `WidgetSetupView` in the app: on-screen sync status per
+friend, a manual "Sync Now" button (doubling as the way to test this
+before Phase 6's push-driven sync exists), and the widget-adding
+instructions. Sync is also triggered automatically once `RootView`
+reaches its `.ready` stage (best-effort — a failure there doesn't block
+showing the signed-in home screen; the timeline provider's periodic
+reload policy is the real safety net either way).
+
+**Why `FriendInstantsSyncService` lives in InstantsKit, not the app
+target:** even though only the app calls it today, the widget extension
+is a plausible future caller too (e.g. if a widget-triggered background
+refresh is added later) — keeping it in the shared package means that
+wouldn't require moving code.
+
+**Verified end-to-end against the live Supabase project** (the
+now-established pattern this session, since Simulator UI verification
+hit a dead end in Phase 4 — see that entry): scripted the exact query
+sequence `FriendInstantsSyncService.sync()` performs — fetch friend B's
+accepted-friend list as B, query `instants` for friend A's ID via the
+`in (...)` filter, create a Storage signed URL for A's photo, download it
+via that URL, and diff the downloaded bytes against the originally
+uploaded file. **Bytes matched exactly.** This is the full data path a
+friend's app needs to populate their widget, proven correct independent
+of any Simulator quirk. Also screenshotted `WidgetSetupView`'s static
+layout (in a signed-out context, so it correctly shows a "not signed in"
+error rather than crashing) to confirm the UI itself renders correctly
+against the design system.
+
+**Result:** `xcodebuild build` succeeds for Simulator. Full widget-tile
+rendering (the actual home-screen widget, not just the data path feeding
+it) is still unverified visually — same Simulator limitation as Phase
+4's recents stack; check on a real device when convenient.

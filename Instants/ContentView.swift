@@ -6,6 +6,7 @@ import InstantsKit
 enum Route: Hashable {
     case friends
     case capture
+    case widgetSetup
 }
 
 /// The signed-in home screen. Still a phase-tracker placeholder — real
@@ -22,7 +23,7 @@ struct ContentView: View {
         PhaseRow(title: "2. Auth & profile (Sign in with Apple) — done", route: nil),
         PhaseRow(title: "3. Friend graph — done", route: .friends),
         PhaseRow(title: "4. Capture & upload — done", route: .capture),
-        PhaseRow(title: "5. Widget", route: nil),
+        PhaseRow(title: "5. Widget — done", route: .widgetSetup),
         PhaseRow(title: "6. Push-driven freshness", route: nil),
         PhaseRow(title: "7. Polish", route: nil),
         PhaseRow(title: "8. Deployment", route: nil)
@@ -49,6 +50,8 @@ struct ContentView: View {
                     FriendsView()
                 case .capture:
                     CaptureView()
+                case .widgetSetup:
+                    WidgetSetupView()
                 }
             }
             .background(Theme.carbon)

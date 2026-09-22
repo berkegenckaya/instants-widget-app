@@ -1,6 +1,7 @@
 import SwiftUI
 import InstantsKit
 import Supabase
+import WidgetKit
 
 /// Routes between sign-in, username setup, and the signed-in app based on
 /// Supabase's auth state. Listens to `authStateChanges` (rather than
@@ -49,6 +50,14 @@ struct RootView: View {
         do {
             if let profile = try await ProfileRepository.shared.fetchOwnProfile() {
                 stage = .ready(profile)
+                // Best-effort — a widget lagging behind by one sync cycle
+                // is fine (the timeline provider's periodic reload policy
+                // is the real safety net); a failure here shouldn't block
+                // showing the signed-in home screen.
+                Task {
+                    _ = try? await FriendInstantsSyncService.shared.sync()
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
             } else {
                 stage = .needsUsername
             }
