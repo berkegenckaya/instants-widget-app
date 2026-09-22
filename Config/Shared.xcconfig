@@ -3,8 +3,11 @@
 
 IPHONEOS_DEPLOYMENT_TARGET = 18.0
 SWIFT_VERSION = 5.0
-DEVELOPMENT_TEAM =
+// Personal (free) team, not the paid Apple Developer Program — see
+// CLAUDE.md "Apple Developer Account Timing". Without ANY team set,
+// Xcode signs with no entitlements at all (not even ones a free team
+// supports, like App Groups), which silently breaks the App Group
+// cache the widget depends on. Update this if the account changes, or
+// once a paid Program membership replaces it.
+DEVELOPMENT_TEAM = 3H3C93V5CH
 CODE_SIGN_STYLE = Automatic
-// No paid Apple Developer account yet (see CLAUDE.md "Apple Developer
-// Account Timing") — leave DEVELOPMENT_TEAM blank and pick your personal
-// team in Xcode's Signing & Capabilities tab until you enroll.

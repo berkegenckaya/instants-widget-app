@@ -185,20 +185,33 @@ counter chrome unless near the limit) before sending.
 
 ## Apple Developer Account Timing
 
-**No paid Apple Developer Program membership yet** — will be purchased
-later. Until then:
+**Still no paid Apple Developer Program membership** — will be purchased
+later. A **free** Apple ID *has* been added to Xcode (Settings → Accounts)
+as of Phase 5, giving a real personal team (`3H3C93V5CH`,
+`DEVELOPMENT_TEAM` in `Config/Shared.xcconfig`) — this is a different,
+free thing from the paid Program, and turned out to be required for even
+basic capabilities like App Groups to work at all (see the Phase 5
+changelog's "App Group signing saga" — with *no* team set, Xcode silently
+signs with zero entitlements, not just the restricted ones).
 
-- **Works fine without it:** project scaffold, Supabase setup, friend
-  graph UI/logic, capture flow, widget UI/timeline provider — all buildable
-  and runnable via a free personal-team Apple ID (Simulator or your own
-  device plugged into Xcode).
-- **Needs the paid account to run on-device (not just compile):** Sign in
-  with Apple (Phase 2) and Push Notifications/APNs (Phase 6) are Apple
-  capabilities restricted to paid accounts even for development testing.
-  They can be *coded* without the account but not exercised end-to-end
-  until it's purchased.
-- Purchase it ($99/yr) before testing Phase 2 or Phase 6 for real, and
-  definitely before Phase 8 (Deployment).
+- **Works fine on the free personal team:** everything except Sign in with
+  Apple and Push/APNs — including App Groups, which this plan originally
+  (incorrectly) assumed would "just work" regardless of account state. It
+  doesn't "just work" without at least a free team signed in; see Phase 5.
+- **Still needs the paid account:** Sign in with Apple (Phase 2) and Push
+  Notifications/APNs (Phase 6) remain genuinely restricted to a paid
+  Program membership. They're coded but commented out of
+  `Instants.entitlements` for now (re-add when the account exists).
+- **A real device is also now part of the toolchain, not optional:**
+  Apple's automatic signing requires at least one registered device UDID
+  before it will generate *any* Development-type provisioning profile,
+  including for Simulator-only builds, once capability-requiring
+  entitlements (like App Groups) are involved. A real iPhone/iPad
+  connected via USB once satisfies this. Real hardware also turned out to
+  be the only reliable way to test the widget at all this session — see
+  Phase 5's changelog entry on the Simulator's AppEntity resolution bug.
+- Purchase the paid Program ($99/yr) before testing Phase 2 or Phase 6 for
+  real, and definitely before Phase 8 (Deployment).
 
 ## Local Setup
 
@@ -210,9 +223,17 @@ Requirements: Xcode 26+, [XcodeGen](https://github.com/yonaskolb/XcodeGen)
    your Supabase project's URL + anon key (Supabase dashboard → Project
    Settings → API). Never commit the real file — it's gitignored.
 2. `xcodegen generate` — creates/refreshes `Instants.xcodeproj`.
-3. Open `Instants.xcodeproj`, select the `Instants` scheme, run on a
-   Simulator (iOS 18+).
-4. To run Supabase migrations against your project: `supabase link` then
+3. In Xcode → Settings → Accounts, add a free Apple ID if none is signed
+   in yet, and set `DEVELOPMENT_TEAM` in `Config/Shared.xcconfig` to that
+   personal team's ID (found under Signing & Capabilities once added).
+   Required even before the paid Program exists — see "Apple Developer
+   Account Timing".
+4. Open `Instants.xcodeproj`, select the `Instants` scheme, run on a
+   Simulator (iOS 18+) **from Xcode's own Run button — not `xcodebuild`
+   from the terminal**, whenever entitlements matter (App Groups, i.e.
+   from Phase 5 on). See the Phase 5 changelog for why the CLI path
+   doesn't reliably resolve them.
+5. To run Supabase migrations against your project: `supabase link` then
    `supabase db push` (or paste `supabase/migrations/00001_init.sql`
    directly into the Supabase SQL editor for now, before real CLI linking
    is set up).
@@ -272,9 +293,11 @@ on each phase.
       (a Simulator-only PHImageManager bug, not an app bug — see
       changelog) — check it on a real device when convenient.
 - [x] **5. Widget** — `FriendInstantsSyncService` populates the App Group
-      cache with real friends/photos; data path verified end-to-end via
-      curl (byte-exact download match). Actual widget-tile rendering on a
-      home screen is unverified in Simulator — check on a real device.
+      cache with real friends/photos. Fully verified on a real device:
+      friend picker, photo, and caption overlay all render correctly,
+      full-bleed with `.contentMarginsDisabled()`. See the changelog's
+      "App Group signing saga" entry — this phase's real blocker was
+      project signing configuration, not application logic.
 - [ ] **6. Push-driven freshness** — `notify-friends` Edge Function, APNs,
       silent-push handler in the app.
 - [ ] **7. Polish** — privacy manifest, real app icon, empty states, error
@@ -595,3 +618,110 @@ against the design system.
 rendering (the actual home-screen widget, not just the data path feeding
 it) is still unverified visually — same Simulator limitation as Phase
 4's recents stack; check on a real device when convenient.
+
+### 2026-09-22 — Widget fully verified on a real device; the App Group signing saga
+
+**What actually happened, in order** (worth reading in full — this cost
+most of a session and the lessons are load-bearing for anyone touching
+signing/entitlements/widgets later):
+
+1. **No Apple ID was ever added to Xcode on this machine.**
+   `security find-identity -v -p codesigning` returned zero identities.
+   With `CODE_SIGN_STYLE: Automatic` and no team at all,
+   Xcode/`xcodebuild` silently signed the app with a **completely empty
+   entitlements set** — not just the two capabilities that genuinely need
+   a paid account, *everything*, including App Groups, which a free
+   personal team supports fine. No build error anywhere; the widget's App
+   Group cache just silently never populated. This is why Phase 5's
+   "verified end-to-end via curl" claim only covered the Supabase side —
+   the on-device App Group plumbing had never actually been exercised.
+2. Added a free Apple ID via Xcode → Settings → Accounts. A personal team
+   existed (`3H3C93V5CH`) but wasn't authenticated yet ("Unable to log in
+   with account"). Re-signing in fixed that.
+3. Set `DEVELOPMENT_TEAM = 3H3C93V5CH` in `Config/Shared.xcconfig`.
+   Removed `com.apple.developer.applesignin` and `aps-environment` from
+   `Instants.entitlements` (commented out with instructions to re-add
+   once the paid account exists) — those two genuinely require a paid
+   Program membership and would risk the same "everything gets stripped"
+   failure mode if left in with an unsupported team.
+4. Bundle ID `com.instants.app` **could not be registered** — Apple's
+   bundle ID namespace is global across all developer accounts, not
+   scoped per-account, and it was already taken by someone else. Renamed
+   to `com.berkegenckaya.instants` (app) / `.widget` (extension) and
+   `group.com.berkegenckaya.instants` (App Group) throughout
+   `project.yml`, both `.entitlements` files, and
+   `AppConfig.appGroupIdentifier`.
+5. Hit **"Your team has no devices from which to generate a provisioning
+   profile"** — capability-requiring entitlements (App Groups included)
+   make Xcode's automatic signing go through the *full* device-based
+   provisioning-profile flow even for a Simulator build, and Apple
+   requires at least one registered device UDID for a Development-type
+   profile. Fixed by connecting a real iPhone via USB once — Xcode
+   auto-registers its UDID, satisfying the requirement.
+6. **`xcodebuild` from the terminal never got this right, even after
+   every above fix landed and Xcode's own GUI had fully resolved
+   signing.** `codesign -d --entitlements` on CLI-built binaries kept
+   showing an empty `<dict/>`. Turned out to be a red herring — see next
+   point — but the practical, confirmed rule going forward is: **build
+   this project's Instants/InstantsWidgetExtension targets from Xcode's
+   own Run button, not `xcodebuild` from the terminal**, whenever
+   entitlements matter (which is most of the time from Phase 5 on). CLI
+   builds are fine for InstantsKit (`swift build`/`swift test`), which
+   has no entitlements to resolve.
+7. **`codesign -d --entitlements` is the wrong tool for checking Simulator
+   builds.** Simulator apps aren't provisioned via `embedded.mobileprovision`
+   the way device builds are — their entitlements are compiled directly
+   into the Mach-O binary's `__TEXT,__entitlements` section instead, and
+   `codesign`'s entitlements-blob reader doesn't reliably surface that for
+   ad-hoc ("Sign to Run Locally") Simulator signing. The real check:
+   `strings <binary> | grep -A3 application-groups`, or dump the section
+   directly with `otool -s __TEXT __entitlements <binary>`. Several
+   apparent "still broken!" moments in this session were actually just
+   this wrong diagnostic giving a false negative on an already-fixed build.
+8. Even with entitlements now genuinely correct on both app and widget
+   extension binaries (confirmed via `strings`), and the App Group
+   container + cached photo + friend data all genuinely present on disk
+   (confirmed by `find`-ing the real container path — note its GUID
+   directory name has *no* fixed relationship to the group name, and its
+   `.com.apple.mobile_container_manager.metadata.plist` is **binary**
+   plist format, so a plain-text `grep` on it silently finds nothing —
+   use `plutil -p` or `strings`), **the widget still didn't render**.
+9. Found the actual remaining bug by streaming the widget extension's live
+   logs (`simctl spawn <udid> log stream --predicate 'processImagePath
+   contains "InstantsWidgetExtension"'`) while reconfiguring it:
+   `Failed to build EntityIdentifier. FriendEntity is not a registered
+   AppEntity identifier` → the picked friend silently resolved to `nil`.
+   This persisted even after a full clean build (Product → Clean Build
+   Folder), ruling out stale incremental-build metadata as the cause.
+10. **Confirmed Simulator-runtime-specific, not an app bug**, by running
+    on a real, physically connected iPhone (this machine's Xcode/iOS
+    Simulator versions are notably ahead of any stable release — iOS
+    27.0 on the real device vs iOS 26.5 Simulators — consistent with a
+    pre-release OS environment, which likely explains several of this
+    session's Simulator-only oddities: the Photos `PHImageManager` 3303
+    bug from Phase 4, `simctl privacy grant` unreliability, and this
+    AppEntity resolution failure). On the real device, the widget worked
+    correctly first try: friend picker resolved, photo rendered, caption
+    overlay rendered. **`FriendEntity`/`FriendEntityQuery` did not need
+    to change** — the implementation matches Apple's documented pattern
+    exactly; this was purely a Simulator platform bug.
+
+**Follow-up fix (same session, real bug this time):** the widget's photo
+had visible side/edge gaps instead of filling the tile — WidgetKit adds a
+default content inset since iOS 17 unless explicitly disabled. Fixed with
+`.contentMarginsDisabled()` on the `Widget`'s configuration in
+`InstantWidgetView.swift`, with `.padding(16)` added back by hand to the
+empty-state view (which also loses the default inset once disabled) and
+`.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()` added to the
+photo `Image` to guarantee true edge-to-edge fill.
+
+**Result:** the full product loop — sign in → friend → post a photo → sync
+→ real home-screen widget showing the photo with its caption overlay,
+full-bleed, no border — is now genuinely verified working on real
+hardware, not just via curl or Simulator screenshots. Phase 5 is complete.
+
+**Standing rule for future sessions:** build Instants/InstantsWidgetExtension
+via Xcode's Run button, not `xcodebuild` from the terminal, once
+entitlements are involved. If checking Simulator build entitlements from
+a script, use `strings`/`otool` on the binary, never
+`codesign -d --entitlements`.

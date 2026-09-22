@@ -9,7 +9,7 @@ public enum AppConfig {
     /// widget extension targets in project.yml, and in App Store Connect
     /// once a paid Apple Developer account exists (see plan's "Apple
     /// Developer Account Timing").
-    public static let appGroupIdentifier = "group.com.instants.app"
+    public static let appGroupIdentifier = "group.com.berkegenckaya.instants"
 
     /// Supabase project URL, read from Info.plist (injected from
     /// Config/Secrets.xcconfig via $(SUPABASE_URL) at build time).

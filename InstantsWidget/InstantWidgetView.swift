@@ -14,6 +14,8 @@ struct InstantWidgetView: View {
                 Image(uiImage: uiImage)
                     .resizable()
                     .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
 
                 // Caption/emoji, if the friend added one — the only text
                 // ever drawn over a photo, and only when there's real
@@ -55,6 +57,11 @@ struct InstantWidgetView: View {
                 .multilineTextAlignment(.center)
         }
         .foregroundStyle(Theme.fog)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // contentMarginsDisabled() removes WidgetKit's default inset for
+        // every state, including this one — add it back by hand here so
+        // the empty-state text isn't flush against the tile's edge.
+        .padding(16)
         .containerBackground(Theme.slate, for: .widget)
     }
 }
@@ -73,5 +80,9 @@ struct InstantsWidget: Widget {
         .configurationDisplayName("Instant")
         .description("Shows a friend's latest photo.")
         .supportedFamilies([.systemSmall, .systemMedium])
+        // Without this, WidgetKit adds its own default padding around
+        // content (since iOS 17) — the photo should fill the entire tile
+        // edge-to-edge, not sit inset inside a system margin.
+        .contentMarginsDisabled()
     }
 }

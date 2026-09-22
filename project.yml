@@ -37,7 +37,7 @@ targets:
           - "**/README.md"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.instants.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.berkegenckaya.instants
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Instants/Resources/Info.plist
         CODE_SIGN_ENTITLEMENTS: Instants/Resources/Instants.entitlements
@@ -61,7 +61,7 @@ targets:
           - "InstantsWidget.entitlements"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.instants.app.widget
+        PRODUCT_BUNDLE_IDENTIFIER: com.berkegenckaya.instants.widget
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: InstantsWidget/Info.plist
         CODE_SIGN_ENTITLEMENTS: InstantsWidget/InstantsWidget.entitlements
