@@ -16,28 +16,16 @@ public final class InstantRepository: Sendable {
         let caption: String?
     }
 
-    /// Uploads a photo and makes it the signed-in user's current instant.
-    /// v1 keeps only one instant per user (see CLAUDE.md "Data model") —
-    /// so this deletes any previous instant (row + Storage object) first,
-    /// rather than accumulating a history the product doesn't show.
+    /// Uploads a photo as a new instant. Every post is kept — v1 briefly
+    /// deleted the previous instant on each new post; changed so a
+    /// user's past instants stay visible as history (see
+    /// `fetchMyInstants`) instead of being discarded. The widget/friend
+    /// view still only ever shows the *latest* one per person — see
+    /// `FriendInstantsSyncService`, which picks the newest per friend
+    /// client-side rather than relying on there being only one row.
     public func postInstant(imageData: Data, caption: String?) async throws {
         guard let me = AuthService.shared.currentUserID else {
             throw ProfileRepositoryError.notSignedIn
-        }
-
-        let existing: [Instant] = try await client
-            .from("instants")
-            .select()
-            .eq("user_id", value: me)
-            .execute()
-            .value
-
-        if !existing.isEmpty {
-            let oldPaths = existing.map(\.storagePath)
-            // Best-effort — an orphaned Storage object is a cleanup
-            // annoyance, not a reason to block posting a new photo.
-            _ = try? await client.storage.from(Self.bucket).remove(paths: oldPaths)
-            _ = try await client.from("instants").delete().eq("user_id", value: me).execute()
         }
 
         let path = "\(me.uuidString)/\(UUID().uuidString).jpg"
@@ -56,5 +44,30 @@ public final class InstantRepository: Sendable {
                 caption: (trimmedCaption?.isEmpty ?? true) ? nil : trimmedCaption
             ))
             .execute()
+    }
+
+    /// The signed-in user's own instants, newest first — the Profile
+    /// screen's history list.
+    public func fetchMyInstants() async throws -> [Instant] {
+        guard let me = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        return try await client
+            .from("instants")
+            .select()
+            .eq("user_id", value: me)
+            .order("created_at", ascending: false)
+            .execute()
+            .value
+    }
+
+    /// A short-lived signed URL for displaying one instant's photo
+    /// on-demand (the Profile history list, say) — not cached to the App
+    /// Group the way the widget's photos are, since this isn't data the
+    /// widget needs.
+    public func signedURL(for instant: Instant, expiresInSeconds: Int = 300) async throws -> URL {
+        try await client.storage
+            .from(Self.bucket)
+            .createSignedURL(path: instant.storagePath, expiresIn: expiresInSeconds)
     }
 }

@@ -60,14 +60,19 @@ struct FriendsView: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
 
-            ForEach(viewModel.searchResults) { profile in
-                searchResultRow(profile)
+            if !viewModel.searchResults.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(viewModel.searchResults) { profile in
+                        searchResultRow(profile)
+                    }
+                }
             }
         }
     }
 
     private func searchResultRow(_ profile: Profile) -> some View {
-        HStack {
+        row {
+            InitialsAvatar(username: profile.username)
             Text(profile.username)
                 .foregroundStyle(Theme.bone)
             Spacer()
@@ -87,14 +92,11 @@ struct FriendsView: View {
                 .foregroundStyle(Theme.bone)
             }
         }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 12)
-        .background(Theme.slate)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
     }
 
     private func requestRow(_ request: FriendshipWithProfiles) -> some View {
-        HStack {
+        row {
+            InitialsAvatar(username: request.requester.username)
             Text(request.requester.username)
                 .foregroundStyle(Theme.bone)
             Spacer()
@@ -110,14 +112,28 @@ struct FriendsView: View {
             .font(.footnote.weight(.semibold))
             .foregroundStyle(Theme.bone)
         }
-        .padding(.vertical, 6)
     }
 
     private func friendRow(_ friend: Profile) -> some View {
-        Text(friend.username)
-            .foregroundStyle(Theme.bone)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        row {
+            InitialsAvatar(username: friend.username)
+            Text(friend.username)
+                .foregroundStyle(Theme.bone)
+            Spacer()
+        }
+    }
+
+    /// Consistent card shape (avatar + content, Slate background, rounded
+    /// corners) behind every row type — search results, requests, and
+    /// friends all compose from this one shell.
+    private func row<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            content()
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .background(Theme.slate)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
     }
 
     private func section<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -125,7 +141,7 @@ struct FriendsView: View {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.fog)
-            VStack(spacing: 1) {
+            VStack(spacing: 8) {
                 content()
             }
         }

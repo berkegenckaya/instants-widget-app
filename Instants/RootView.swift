@@ -32,7 +32,7 @@ struct RootView: View {
                     stage = .ready(profile)
                 }
             case .ready:
-                ContentView()
+                MainTabView()
             }
         }
         .task {

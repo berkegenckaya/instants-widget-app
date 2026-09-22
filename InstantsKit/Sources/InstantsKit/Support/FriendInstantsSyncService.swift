@@ -41,13 +41,22 @@ public final class FriendInstantsSyncService: Sendable {
         }
 
         let friendIDs = friends.map(\.id)
+        // Newest first, then keep only the first (= latest) row per
+        // friend — a person can now have multiple instants over time
+        // (see InstantRepository.postInstant, which stopped deleting the
+        // previous one so a history is kept), but the widget only ever
+        // shows their current one.
         let instants: [Instant] = try await client
             .from("instants")
             .select()
             .in("user_id", values: friendIDs)
+            .order("created_at", ascending: false)
             .execute()
             .value
-        let instantsByUserID = Dictionary(uniqueKeysWithValues: instants.map { ($0.userID, $0) })
+        var instantsByUserID: [UUID: Instant] = [:]
+        for instant in instants where instantsByUserID[instant.userID] == nil {
+            instantsByUserID[instant.userID] = instant
+        }
 
         var results: [FriendInstant] = []
         for friend in friends {

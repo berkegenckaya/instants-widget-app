@@ -19,12 +19,17 @@ instants-widget-app/
 │   └── Secrets.xcconfig       # your real Supabase URL/anon key — gitignored
 ├── Instants/                  # main app target (SwiftUI)
 │   ├── InstantsApp.swift
-│   ├── ContentView.swift
+│   ├── RootView.swift            # routes: sign-in / username claim / MainTabView
+│   ├── MainTabView.swift          # Profile / Friends / Capture / Widget tabs
+│   ├── Components/                 # small shared views, e.g. InitialsAvatar
 │   ├── Features/
-│   │   ├── Auth/               # Phase 2 — Sign in with Apple, username claim
-│   │   ├── Friends/             # Phase 3 — search, requests, friend list
-│   │   ├── Capture/              # Phase 4 — camera capture + upload
-│   │   └── Feed/                  # optional in-app view of friends' instants
+│   │   ├── Auth/               # Sign in with Apple, username claim
+│   │   ├── Profile/             # own profile + dated instant history
+│   │   ├── Friends/               # search, requests, friend list
+│   │   ├── Capture/                 # camera capture + upload
+│   │   ├── Widget/                    # widget setup + manual sync
+│   │   ├── Push/                        # AppDelegate, device token handling
+│   │   └── Feed/                          # optional in-app view of friends' instants
 │   └── Resources/                  # Info.plist, entitlements, Assets.xcassets
 ├── InstantsWidget/             # WidgetKit extension target
 │   ├── InstantsWidgetBundle.swift
@@ -40,7 +45,7 @@ instants-widget-app/
 │       └── Support/                 # AppConfig, SupabaseService, AppGroupStore, ImageCache
 └── supabase/
     ├── migrations/                  # SQL schema + RLS policies — source of truth for the DB
-    └── functions/notify-friends/     # Edge Function — push fan-out (Phase 6, not yet implemented)
+    └── functions/notify-friends/     # Edge Function — push fan-out, inert until the paid account exists
 ```
 
 **Why a shared Swift package (`InstantsKit`):** the app and the widget
@@ -64,8 +69,12 @@ Three tables in Postgres (Supabase), full schema in
 - **`profiles`** — one row per user (username, display name, avatar).
 - **`friendships`** — a directional request (`requester_id` → `addressee_id`)
   with `status`: `pending` / `accepted` / `blocked`.
-- **`instants`** — a user's current photo. v1 keeps only the latest instant
-  per user (no feed, no expiry — like Locket, not like Stories).
+- **`instants`** — every photo a user has posted, kept as history (see
+  the "Real navigation shell; instant history" changelog entry — v1
+  originally deleted the previous one on each new post; that changed).
+  Friends and the widget only ever see the *newest* row per user, picked
+  client-side — there's no `is_current` flag, "newest by `created_at`"
+  is the whole rule.
 
 The entire access-control system for "who can see whose photo" is one
 Postgres Row Level Security policy on `instants`:
@@ -803,3 +812,43 @@ explicitly rather than skipped silently.
 **Result:** `xcodebuild build` succeeds; `deno check` passes with no
 errors. Phase 6 is code-complete and safely inert until the paid account
 exists — see the numbered steps above for what "done" looks like then.
+
+### 2026-09-22 — Real navigation shell; instant history
+
+**What:**
+- **Instant history.** `InstantRepository.postInstant()` no longer
+  deletes the previous instant on each new post — every post is kept.
+  Added `fetchMyInstants()` (own instants, newest first) and
+  `signedURL(for:)` (on-demand display, not App-Group-cached — that
+  cache is reserved for what the widget actually needs).
+  `FriendInstantsSyncService` was updated to match: it now fetches *all*
+  of each friend's instants and keeps only the newest per friend
+  client-side, since "one row per user" is no longer guaranteed by the
+  data layer — the widget still only ever shows the current one, only
+  the storage behavior changed.
+- **`ProfileView`** (new) — the real Profile/home screen: current instant
+  large, a dated "History" list below it (thumbnails load lazily via
+  signed URLs, one `AsyncImage` per row), Sign Out moved here.
+- **`FriendsView`** redesigned — every row (search result, request,
+  friend) now shares one `row()` shell with a new `InitialsAvatar`
+  component (a username's first letter in a Theme-consistent circle),
+  replacing the plain text rows from Phase 3.
+- **`MainTabView`** (new) replaces `ContentView`, the Phase 1–6 phase-
+  tracker placeholder (deleted) — a real `TabView` with four tabs
+  (Profile, Friends, Capture, Widget), each its own `NavigationStack`.
+  `RootView`'s `.ready` case now shows this instead.
+
+**Why keep history instead of still replacing:** the product previously
+modeled "one current instant, nothing else" (see the original Data Model
+section above) — this was a deliberate v1 simplification, not a
+constraint anyone asked for. Once asked for, keeping history is strictly
+simpler than the delete-then-insert dance it replaces (the Storage
+DELETE RLS policy from `00003` is now unused by app code but left in
+place — harmless, and useful if a "delete one specific old instant"
+feature is added later).
+
+**Verified:** screenshot-checked both new screens against the same
+already-signed-in test account (`bob2`) used in Phase 5 — `ProfileView`
+correctly showed the real gradient test photo with its caption and
+timestamp; `FriendsView` correctly showed real friends (`alice1`,
+`berke1`) with initials avatars. `xcodebuild build` succeeds.
