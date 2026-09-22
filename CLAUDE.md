@@ -311,11 +311,33 @@ on each phase.
       Function, device token registration, silent-push handler, webhook
       trigger. Safely inert (no-ops) until the paid Apple Developer
       account exists — see changelog for the exact turn-on steps.
-- [ ] **7. Polish** — privacy manifest, real app icon, empty states, error
-      handling.
+- [~] **7. Polish** — real app icon done (see changelog). Still open:
+      privacy manifest (`PrivacyInfo.xcprivacy`), further empty-state and
+      error-handling passes.
 - [ ] **8. Deployment** — Apple Developer enrollment, App Store Connect,
       Xcode Cloud, TestFlight, App Store submission. See the plan doc's
       "Deployment" section for the full ordered steps.
+
+## Backlog — Requested, Not Yet Built
+
+Real feature requests captured here so they aren't lost, even when not
+built immediately.
+
+- **Tap-to-cycle multi-friend widget.** Instead of (or in addition to)
+  configuring a widget to one fixed friend via `FriendPickerIntent`, let
+  a widget show *all* friends' instants like a stack, where tapping the
+  widget advances to the next friend in place (no app launch). Requires
+  iOS 17+ interactive widgets: a plain `AppIntent` (not
+  `WidgetConfigurationIntent`) button with `openAppWhenRun = false`,
+  whose `perform()` advances a persisted "current index" in
+  `AppGroupStore` and returns — WidgetKit reloads that widget's timeline
+  automatically after an interactive intent completes. Simplest correct
+  scope: a single shared cycle index (not one per widget instance) is
+  fine as long as the user only adds one such widget, which matches how
+  this was actually asked for — true per-widget-instance isolated state
+  would need extra plumbing (an identifier threaded through the
+  configuration intent) and isn't worth it unless someone actually wants
+  multiple simultaneous cycling widgets.
 
 ## Changelog / Decision Log
 
@@ -852,3 +874,76 @@ already-signed-in test account (`bob2`) used in Phase 5 — `ProfileView`
 correctly showed the real gradient test photo with its caption and
 timestamp; `FriendsView` correctly showed real friends (`alice1`,
 `berke1`) with initials avatars. `xcodebuild build` succeeds.
+
+### 2026-09-22 — Real bugs found by actually using the app: duplicate header, tab bar over photo review, caption overflow, app icon
+
+Three real UI bugs, found by the user actually using the app rather than
+by any of this session's automated verification — a reminder that
+screenshot checks catch layout, not necessarily every interaction path.
+
+1. **`ProfileView` showed the username twice** (once as the nav bar's
+   large title, once again as a plain `Text` header below it) with a
+   large dead empty area beneath a short empty state. Fixed: removed the
+   redundant header entirely (the nav title already carries it), and
+   restructured the empty state to actually center in the available
+   space via `GeometryReader` + `.frame(minHeight:)`, instead of sitting
+   as orphaned text at the top with empty space below it.
+
+   **Debugging note — a real trap, not just this bug:** verifying this
+   fix took several rebuild/reinstall cycles that kept showing the *old*
+   broken layout even after confirming the source file on disk was
+   correct and `xcodebuild` reported success with a fresh binary
+   timestamp. Root cause: this session's very high number of rapid
+   rebuilds had left the DerivedData incremental-build cache corrupted —
+   `xcodebuild` claimed success while silently not recompiling the
+   changed file. `strings <binary> | grep <known label>` came back empty
+   even for text known to be in the shipping build, confirming `strings`
+   is *not* a reliable way to inspect SwiftUI string literals either (a
+   correction to this session's own earlier "use strings/otool instead
+   of codesign" guidance — that guidance is still right for entitlements
+   specifically, just not a general tool for "did my source change
+   compile in"). The only fix that actually worked: delete
+   `DerivedData/Instants-*` entirely and do a genuinely clean rebuild.
+   **New standing rule: if a rebuilt app keeps showing stale UI despite
+   a source fix and a "successful" build, suspect DerivedData corruption
+   first — `rm -rf ~/Library/Developer/Xcode/DerivedData/Instants-*`,
+   then rebuild, before debugging the "bug" further.** Separately: doing
+   this while Xcode itself has the project open corrupts *Xcode's own*
+   build-graph state ("invalid reuse after initialization failure" on
+   next Xcode build) — if that happens, fully quit and reopen Xcode
+   (not just Clean Build Folder) to recover.
+
+2. **The tab bar stayed visible over `CaptureView`'s full-screen photo
+   review**, cluttering what's meant to be an immersive review screen.
+   Cause: `CaptureView` used to be reached via `NavigationLink` (Phase
+   4), where hiding the navigation bar during review was sufficient —
+   once it became a **tab root** in `MainTabView` (this session's
+   navigation-shell change), the tab bar is a separate toolbar that
+   `.toolbarVisibility(..., for: .navigationBar)` doesn't touch. Fixed
+   by adding a second `.toolbarVisibility(..., for: .tabBar)` alongside
+   the existing one.
+
+3. **The caption input bar visibly overflowed/clipped until tapped, then
+   "fixed itself."** A real SwiftUI trap: `reviewOverlay` was a `ZStack`
+   with the photo `Image` (`.ignoresSafeArea()`) and the caption bar as
+   a `.bottom`-aligned sibling. When *one* `ZStack` child ignores the
+   safe area, **the whole `ZStack`'s frame becomes that full-bleed
+   size**, so `.bottom`-aligned siblings position against that full
+   frame too, not the real safe area — landing partially behind the
+   home indicator until the keyboard's own safe-area-aware layout pass
+   masked it. Fixed by restructuring to `.safeAreaInset(edge: .bottom)`
+   on the image instead of a same-`ZStack` sibling — the documented
+   correct tool for "full-bleed background + a bar that must respect the
+   safe area," not a padding-number patch.
+
+4. **Real app icon added** — `Instants/Resources/Assets.xcassets/
+   AppIcon.appiconset/AppIcon.png`, resized to the required 1024×1024
+   PNG (source was 1254×1254) with `sips`. Minor snag: dragging the
+   source file directly onto Assets.xcassets in Xcode created a
+   *separate*, unrelated `app icon.imageset` rather than filling the
+   existing `AppIcon.appiconset` slot — fixed by moving the file into
+   the correct location and updating that iconset's `Contents.json`
+   `filename` directly; the stray imageset was deleted.
+
+**Result:** all four fixed and rebuilt clean; confirmed no icon-related
+build warnings. Phase 7 checklist updated to reflect the icon being done.

@@ -12,37 +12,34 @@ struct ProfileView: View {
     }()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if let current = viewModel.current {
+                        currentCard(current)
 
-                if let current = viewModel.current {
-                    currentCard(current)
-                }
-
-                if !viewModel.history.isEmpty {
-                    section(title: "History") {
-                        ForEach(viewModel.history) { instant in
-                            historyRow(instant)
+                        if !viewModel.history.isEmpty {
+                            section(title: "History") {
+                                ForEach(viewModel.history) { instant in
+                                    historyRow(instant)
+                                }
+                            }
                         }
+                    } else if !viewModel.isLoading {
+                        emptyState
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: proxy.size.height - 40)
                     }
-                } else if viewModel.current != nil {
-                    Text("No earlier instants yet — this is your first.")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.fog)
-                } else if !viewModel.isLoading {
-                    Text("You haven't sent an instant yet.")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.fog)
-                }
 
-                if let errorMessage = viewModel.errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                    if let errorMessage = viewModel.errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 }
+                .padding(20)
+                .frame(minHeight: proxy.size.height, alignment: .top)
             }
-            .padding(20)
         }
         .background(Theme.carbon)
         .navigationTitle(viewModel.profile?.username ?? "Profile")
@@ -58,17 +55,18 @@ struct ProfileView: View {
         .refreshable { await viewModel.load() }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let username = viewModel.profile?.username {
-                Text(username)
-                    .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(Theme.bone)
-            }
-            Text("Your instants, newest first.")
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "bolt.circle")
+                .font(.system(size: 40))
+            Text("No instants yet")
+                .font(.headline)
+                .foregroundStyle(Theme.bone)
+            Text("Take your first photo in the Capture tab —\nit'll show up here, and on your friends' widgets.")
                 .font(.subheadline)
-                .foregroundStyle(Theme.fog)
+                .multilineTextAlignment(.center)
         }
+        .foregroundStyle(Theme.fog)
     }
 
     private func currentCard(_ instant: Instant) -> some View {
