@@ -263,8 +263,8 @@ on each phase.
       built and working end-to-end via debug anonymous sign-in. Sign in
       with Apple is code-complete but untestable until the paid Apple
       Developer account exists (see "Apple Developer Account Timing").
-- [ ] **3. Friend graph** — search, requests, `friendships` table, friend
-      list UI.
+- [x] **3. Friend graph** — search, requests, `friendships` table, friend
+      list UI. Verified end-to-end against the live database.
 - [ ] **4. Capture & upload** — camera capture, Storage upload, `instants`
       insert.
 - [ ] **5. Widget** — real data flowing into `InstantTimelineProvider` via
@@ -422,3 +422,41 @@ scripted curl round-trip (anonymous sign-in → insert `profiles` row as
 that user → read it back as that same authenticated user → confirmed RLS
 correctly hides it from the plain `anon` role) — test row cleaned up
 after. Phase 2 is complete and verified.
+
+### 2026-09-22 — Phase 3: friend graph
+
+**What:** `FriendshipRepository` + `FriendshipWithProfiles` in InstantsKit
+(send request, accept/decline, fetch friends/incoming requests/outgoing-
+pending, all via `friendships` + a PostgREST embedded join to `profiles`
+on both sides). `FriendsView`/`FriendsViewModel` in the app: debounced
+username search, send/accept/decline UI, friends list — themed to match
+Phase 2. Wired into `ContentView` via a new `Route` enum and
+`navigationDestination`, replacing the plain "3. Friend graph" text row
+with a real `NavigationLink`.
+
+**Why delete is how "decline" works:** the schema only has
+`pending`/`accepted`/`blocked` (see `00001_init.sql`) — no `declined`
+status. Rather than add one, declining just deletes the row, which is
+simpler and has the right behavior anyway (either person can try
+requesting again later, same as if nothing had been sent).
+
+**Why the FK-embed select string is hardcoded to
+`friendships_requester_id_fkey`/`friendships_addressee_id_fkey`:**
+Postgres's default auto-generated constraint name for an inline `column
+references table(col)` is `<table>_<column>_fkey`; the migration never
+named them explicitly, so these are guaranteed by Postgres's own naming
+convention, not guessed. Verified directly against the live project (see
+below) rather than assumed.
+
+**Verified against the live Supabase project** (not just "it builds"):
+scripted a full two-user round trip via curl — user A sends a request to
+B, confirmed B can **not** see A's `instants` row yet (RLS correctly
+blocks it pre-acceptance), B accepts, confirmed B **can** now see A's
+photo including its caption/emoji. Separately verified the exact embedded
+-join query `FriendshipRepository.fetchFriends()` uses returns both
+nested profiles correctly. All test users/rows cleaned up after. This is
+the core product mechanic (friend acceptance gates photo visibility) and
+it works end-to-end against the real database, not just in theory.
+
+**Result:** `xcodebuild build` succeeds for Simulator with the new
+Friends feature included.

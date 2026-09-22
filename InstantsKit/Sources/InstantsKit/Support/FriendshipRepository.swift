@@ -1,0 +1,110 @@
+import Foundation
+import Supabase
+
+/// Reads/writes the `friendships` table. RLS (see
+/// supabase/migrations/00001_init.sql) already restricts every one of
+/// these calls to rows the signed-in user is actually a participant in —
+/// this repository doesn't re-check that client-side, per CLAUDE.md's
+/// "fix the RLS policy, not an app-side check" rule.
+public final class FriendshipRepository: Sendable {
+    public static let shared = FriendshipRepository()
+
+    private var client: SupabaseClient { SupabaseService.shared.client }
+
+    private init() {}
+
+    /// PostgREST embedded-resource select, joining both sides of a
+    /// friendship to their `profiles` row via the (Postgres-default-named)
+    /// foreign keys. Shared by every query below so the shape stays
+    /// consistent.
+    private static let embedSelect = """
+    *, requester:profiles!friendships_requester_id_fkey(*), addressee:profiles!friendships_addressee_id_fkey(*)
+    """
+
+    // Raw snake_case field names on purpose here (matching the DB columns
+    // directly) — these are one-off wire payloads, not app-facing models,
+    // so a custom CodingKeys mapping would be pure overhead.
+    private struct NewFriendshipPayload: Encodable {
+        let requester_id: UUID
+        let addressee_id: UUID
+        let status: String
+    }
+
+    private struct AcceptPayload: Encodable {
+        let status: String
+        let responded_at: Date
+    }
+
+    public func sendRequest(to addresseeID: UUID) async throws {
+        guard let me = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        _ = try await client
+            .from("friendships")
+            .insert(NewFriendshipPayload(requester_id: me, addressee_id: addresseeID, status: "pending"))
+            .execute()
+    }
+
+    /// Accepting sets status to `accepted`; declining just deletes the
+    /// row — there's no `declined` status (see the schema), so the
+    /// simplest correct behavior is "as if it was never sent," letting
+    /// either person try again later.
+    public func respond(to friendshipID: UUID, accept: Bool) async throws {
+        if accept {
+            _ = try await client
+                .from("friendships")
+                .update(AcceptPayload(status: "accepted", responded_at: .now))
+                .eq("id", value: friendshipID)
+                .execute()
+        } else {
+            _ = try await client
+                .from("friendships")
+                .delete()
+                .eq("id", value: friendshipID)
+                .execute()
+        }
+    }
+
+    public func fetchIncomingRequests() async throws -> [FriendshipWithProfiles] {
+        guard let me = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        return try await client
+            .from("friendships")
+            .select(Self.embedSelect)
+            .eq("addressee_id", value: me)
+            .eq("status", value: "pending")
+            .execute()
+            .value
+    }
+
+    public func fetchFriends() async throws -> [FriendshipWithProfiles] {
+        guard let me = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        return try await client
+            .from("friendships")
+            .select(Self.embedSelect)
+            .or("requester_id.eq.\(me),addressee_id.eq.\(me)")
+            .eq("status", value: "accepted")
+            .execute()
+            .value
+    }
+
+    /// Usernames the signed-in user has already sent a pending request to
+    /// — used so search results can show "Requested" instead of "Add".
+    public func fetchOutgoingPendingAddresseeIDs() async throws -> Set<UUID> {
+        guard let me = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        struct Row: Decodable { let addressee_id: UUID }
+        let rows: [Row] = try await client
+            .from("friendships")
+            .select("addressee_id")
+            .eq("requester_id", value: me)
+            .eq("status", value: "pending")
+            .execute()
+            .value
+        return Set(rows.map(\.addressee_id))
+    }
+}
