@@ -298,8 +298,10 @@ on each phase.
       full-bleed with `.contentMarginsDisabled()`. See the changelog's
       "App Group signing saga" entry — this phase's real blocker was
       project signing configuration, not application logic.
-- [ ] **6. Push-driven freshness** — `notify-friends` Edge Function, APNs,
-      silent-push handler in the app.
+- [~] **6. Push-driven freshness** — code-complete: `notify-friends` Edge
+      Function, device token registration, silent-push handler, webhook
+      trigger. Safely inert (no-ops) until the paid Apple Developer
+      account exists — see changelog for the exact turn-on steps.
 - [ ] **7. Polish** — privacy manifest, real app icon, empty states, error
       handling.
 - [ ] **8. Deployment** — Apple Developer enrollment, App Store Connect,
@@ -725,3 +727,68 @@ via Xcode's Run button, not `xcodebuild` from the terminal, once
 entitlements are involved. If checking Simulator build entitlements from
 a script, use `strings`/`otool` on the binary, never
 `codesign -d --entitlements`.
+
+### 2026-09-22 — Phase 6: push-driven freshness (code-complete, untestable until the paid account exists)
+
+**What:** `DeviceTokenRepository` in InstantsKit + the `device_tokens`
+table (migration `00004`) — registers this device's APNs token against
+the signed-in user. `AppDelegate` (bridged via
+`@UIApplicationDelegateAdaptor`, the one place this app steps outside
+pure SwiftUI lifecycle) registers for remote notifications at launch,
+saves the resulting token, and — the actual payoff — handles a silent
+push by calling `FriendInstantsSyncService.sync()` +
+`WidgetCenter.reloadAllTimelines()` in the background, no app-open
+required. `PendingDeviceToken` covers the ordering edge case where the
+token arrives before sign-in completes (happens at launch, before
+`RootView` resolves auth state) by caching it locally and having
+`RootView` retry registration once a session exists.
+
+`supabase/functions/notify-friends` is now fully implemented (was a
+`501 not_implemented` stub since Phase 1): on a new `instants` row, looks
+up the poster's accepted friends, their device tokens, and sends each a
+silent (`content-available: 1`) push via APNs' token-based (JWT) auth —
+hand-rolled via Deno's native Web Crypto (`crypto.subtle`, ES256 signing)
+rather than a dependency, since Deno Edge Functions have direct access to
+it. Wired to fire automatically via `00005_notify_friends_webhook.sql`,
+which creates the same `supabase_functions.http_request` trigger the
+Dashboard's "Database Webhooks" UI would — done as a migration instead so
+it's reproducible, not a manual click someone has to remember.
+
+**Why this is explicitly designed to no-op safely right now:** the
+function requires three secrets (`APNS_KEY_ID`, `APNS_TEAM_ID`,
+`APNS_AUTH_KEY`) that don't exist yet — there's no paid Apple Developer
+Program membership, so there's no APNs Auth Key to generate them from
+(see "Apple Developer Account Timing"). Rather than leave the webhook
+trigger unwired until that day, the function checks for those secrets
+first and returns `200 {"status": "not_configured"}` if they're missing
+— so wiring the trigger up now via migration is safe: every new instant
+harmlessly no-ops through this function today, and the exact same
+infrastructure starts working the moment the three secrets are set,
+with no code or migration changes needed then.
+
+**Verification approach:** `xcodebuild` confirms the Swift side compiles
+(app delegate wiring, UIBackgroundModes declaration, repository). `deno
+check` confirms the Edge Function type-checks with zero errors. Real
+end-to-end push delivery is **not** verifiable until the paid account
+exists — there is no way to obtain a working `aps-environment`
+entitlement or real APNs credentials without it. This is the one phase
+where "verified against the live project" (this session's usual
+standard, see Phases 2–5) genuinely cannot be done yet; noted here
+explicitly rather than skipped silently.
+
+**To actually turn this on, once the paid account exists:**
+1. Re-add `com.apple.developer.applesignin` and `aps-environment` to
+   `Instants.entitlements` (both are already written out, commented, in
+   that file with the exact keys to restore).
+2. App Store Connect → Certificates, Identifiers & Profiles → generate an
+   APNs Auth Key (.p8), note its Key ID and your Team ID.
+3. `supabase secrets set APNS_KEY_ID=... APNS_TEAM_ID=...
+   APNS_AUTH_KEY="$(cat AuthKey_XXXX.p8)"` against the live project.
+4. Rebuild from Xcode (not the CLI — see the standing rule above) so the
+   restored entitlement actually gets signed in.
+5. Post an instant and confirm a friend's widget updates without opening
+   the app or tapping Sync Now.
+
+**Result:** `xcodebuild build` succeeds; `deno check` passes with no
+errors. Phase 6 is code-complete and safely inert until the paid account
+exists — see the numbered steps above for what "done" looks like then.

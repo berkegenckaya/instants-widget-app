@@ -58,6 +58,17 @@ struct RootView: View {
                     _ = try? await FriendInstantsSyncService.shared.sync()
                     WidgetCenter.shared.reloadAllTimelines()
                 }
+                // Retries registering a device token that arrived at
+                // launch, before sign-in completed — see
+                // AppDelegate/PendingDeviceToken.
+                if let token = PendingDeviceToken.current {
+                    Task {
+                        try? await DeviceTokenRepository.shared.register(
+                            token: token,
+                            environment: PendingDeviceToken.environment
+                        )
+                    }
+                }
             } else {
                 stage = .needsUsername
             }

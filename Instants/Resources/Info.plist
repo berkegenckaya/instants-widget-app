@@ -32,6 +32,15 @@
 	<string>Instants can save a copy of your captured photo to your library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Instants shows a few of your recent photos so you can quickly pick one to send instead of always using the camera.</string>
+	<!-- Lets a silent push wake the app in the background to refresh the
+	     App Group cache before the widget reloads. This declaration alone
+	     needs no paid account; actually receiving a push does (the
+	     aps-environment entitlement) — see CLAUDE.md "Apple Developer
+	     Account Timing". -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<!-- Injected from Config/Secrets.xcconfig at build time. -->
 	<key>SUPABASE_URL</key>
 	<string>$(SUPABASE_URL)</string>
