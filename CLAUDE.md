@@ -749,10 +749,15 @@ up the poster's accepted friends, their device tokens, and sends each a
 silent (`content-available: 1`) push via APNs' token-based (JWT) auth —
 hand-rolled via Deno's native Web Crypto (`crypto.subtle`, ES256 signing)
 rather than a dependency, since Deno Edge Functions have direct access to
-it. Wired to fire automatically via `00005_notify_friends_webhook.sql`,
-which creates the same `supabase_functions.http_request` trigger the
-Dashboard's "Database Webhooks" UI would — done as a migration instead so
-it's reproducible, not a manual click someone has to remember.
+it. Wired to fire automatically via `00005_notify_friends_webhook.sql` —
+done as a migration instead of the Dashboard's "Database Webhooks" UI so
+it's reproducible, not a manual click someone has to remember. That
+migration was first written against `supabase_functions.http_request`
+(what the Dashboard UI itself sets up) and failed with `schema
+"supabase_functions" does not exist` — a provisioning difference on this
+particular project. Fixed by using `pg_net` directly instead (the lower-
+level extension that helper is built on, present on every project
+regardless of that difference).
 
 **Why this is explicitly designed to no-op safely right now:** the
 function requires three secrets (`APNS_KEY_ID`, `APNS_TEAM_ID`,
@@ -784,9 +789,15 @@ explicitly rather than skipped silently.
    APNs Auth Key (.p8), note its Key ID and your Team ID.
 3. `supabase secrets set APNS_KEY_ID=... APNS_TEAM_ID=...
    APNS_AUTH_KEY="$(cat AuthKey_XXXX.p8)"` against the live project.
-4. Rebuild from Xcode (not the CLI — see the standing rule above) so the
+4. `supabase functions deploy notify-friends --no-verify-jwt` — required
+   because the pg_net trigger calls it from Postgres itself, not a
+   signed-in user (see migration `00005`'s comment for why this uses
+   `pg_net` directly rather than the Dashboard's Database Webhooks UI —
+   this project didn't have the `supabase_functions` schema that UI
+   depends on).
+5. Rebuild from Xcode (not the CLI — see the standing rule above) so the
    restored entitlement actually gets signed in.
-5. Post an instant and confirm a friend's widget updates without opening
+6. Post an instant and confirm a friend's widget updates without opening
    the app or tapping Sync Now.
 
 **Result:** `xcodebuild build` succeeds; `deno check` passes with no

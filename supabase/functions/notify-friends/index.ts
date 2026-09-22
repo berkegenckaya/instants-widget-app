@@ -15,6 +15,10 @@
 // Until those exist, this function detects it's unconfigured and no-ops
 // with a 200, so wiring the Database Webhook up early doesn't break
 // anything — see CLAUDE.md's Phase 6 changelog entry.
+//
+// Deploy with JWT verification off — the call comes from Postgres
+// (pg_net) on every insert, not a signed-in user:
+//   supabase functions deploy notify-friends --no-verify-jwt
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
