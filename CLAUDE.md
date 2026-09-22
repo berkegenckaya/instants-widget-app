@@ -414,6 +414,11 @@ project's Auth settings (curl to `/auth/v1/signup` returned
 `anonymous_provider_disabled`) — the user needs to flip that on in the
 dashboard before the debug sign-in button will work.
 
-**Follow-up:** push `00002_instant_caption.sql` to the live project (only
-`00001_init.sql` has been applied so far). Enable "Allow anonymous
-sign-ins" in Supabase dashboard → Authentication → Sign In / Providers.
+**Follow-up (resolved same day):** user pushed `00002_instant_caption.sql`
+and enabled "Allow anonymous sign-ins" in the dashboard. Full flow then
+verified twice: once manually in Simulator (debug sign-in → username
+claim → signed-in home screen, screenshot-confirmed), and once via a
+scripted curl round-trip (anonymous sign-in → insert `profiles` row as
+that user → read it back as that same authenticated user → confirmed RLS
+correctly hides it from the plain `anon` role) — test row cleaned up
+after. Phase 2 is complete and verified.
