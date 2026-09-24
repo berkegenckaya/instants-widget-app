@@ -41,13 +41,19 @@ public final class ProfileRepository: Sendable {
         }
         do {
             let profile = Profile(id: userID, username: username)
-            return try await client
+            let saved: Profile = try await client
                 .from("profiles")
                 .insert(profile)
                 .select()
                 .single()
                 .execute()
                 .value
+            // Best-effort — the default group is also lazily created by
+            // ensureDefaultGroup() wherever it's actually needed (e.g.
+            // the capture flow), so a transient failure here isn't fatal
+            // to finishing sign-up.
+            _ = try? await GroupRepository.shared.ensureDefaultGroup()
+            return saved
         } catch let error as PostgrestError where error.code == "23505" {
             throw ProfileRepositoryError.usernameTaken
         }

@@ -63,33 +63,49 @@ running, debugging — this only applies to project/target configuration.)
 
 ## Data model & access control
 
-Three tables in Postgres (Supabase), full schema in
-`supabase/migrations/00001_init.sql`:
+Six tables in Postgres (Supabase). Base schema in `00001_init.sql`;
+**groups/sharing added in `00006_groups_and_shared_visibility.sql`,
+which replaces (not extends) the original visibility policy** — read
+that migration's comments in full before touching access control here.
 
 - **`profiles`** — one row per user (username, display name, avatar).
 - **`friendships`** — a directional request (`requester_id` → `addressee_id`)
   with `status`: `pending` / `accepted` / `blocked`.
+- **`groups`** — a named, owner-scoped subset of the owner's friends.
+  Every user gets one auto-provisioned `is_default` group ("All
+  Friends") kept in sync with accepted friendships; see "Friend Groups"
+  changelog entry for the full mechanism.
+- **`group_members`** — many-to-many, which friends belong to which of
+  *your* groups. A friend can be in multiple groups at once.
+- **`instant_shares`** — many-to-many, which group(s) a specific instant
+  was shared to. This is the audience-control record: an instant with no
+  row here was shared to nobody (only its poster can see it).
 - **`instants`** — every photo a user has posted, kept as history (see
-  the "Real navigation shell; instant history" changelog entry — v1
-  originally deleted the previous one on each new post; that changed).
-  Friends and the widget only ever see the *newest* row per user, picked
+  the "Real navigation shell; instant history" changelog entry). Friends
+  and the widget only ever see the *newest visible* row per user, picked
   client-side — there's no `is_current` flag, "newest by `created_at`"
-  is the whole rule.
+  among what's visible is the whole rule.
 
-The entire access-control system for "who can see whose photo" is one
-Postgres Row Level Security policy on `instants`:
+**The entire access-control system for "who can see whose photo"** is
+one Postgres RLS policy on `instants` — as of `00006`, it's group-scoped,
+not a flat friendship check:
 
 ```sql
 using (
   auth.uid() = user_id
   or exists (
-    select 1 from friendships
-    where status = 'accepted'
-      and ((requester_id = auth.uid() and addressee_id = instants.user_id)
-        or (addressee_id = auth.uid() and requester_id = instants.user_id))
+    select 1 from instant_shares s
+    join group_members gm on gm.group_id = s.group_id
+    where s.instant_id = instants.id and gm.friend_id = auth.uid()
   )
 )
 ```
+
+Being friends no longer implies visibility by itself — it's necessary
+(you can only add accepted friends to a group) but not sufficient
+(they also need to be in a group the poster actually shared *this*
+instant to). The "All Friends" default group is what makes the common
+case ("just share with everyone, like before") still zero-config.
 
 **If you ever find yourself adding an app-side "can this user see this
 photo?" check, stop — fix the RLS policy instead.** The database is the
@@ -99,7 +115,7 @@ out of sync.
 
 Photos live in a private Supabase Storage bucket (`instant-photos`), never
 public — always served via short-lived signed URLs, with the same
-friend-graph rule enforced as a Storage policy (see the migration).
+group-scoped rule enforced as a Storage policy (see `00006`).
 
 ## Update flow (how a photo reaches a friend's widget)
 
@@ -355,21 +371,13 @@ on each phase.
 Real feature requests captured here so they aren't lost, even when not
 built immediately.
 
-- **Tap-to-cycle multi-friend widget.** Instead of (or in addition to)
-  configuring a widget to one fixed friend via `FriendPickerIntent`, let
-  a widget show *all* friends' instants like a stack, where tapping the
-  widget advances to the next friend in place (no app launch). Requires
-  iOS 17+ interactive widgets: a plain `AppIntent` (not
-  `WidgetConfigurationIntent`) button with `openAppWhenRun = false`,
-  whose `perform()` advances a persisted "current index" in
-  `AppGroupStore` and returns — WidgetKit reloads that widget's timeline
-  automatically after an interactive intent completes. Simplest correct
-  scope: a single shared cycle index (not one per widget instance) is
-  fine as long as the user only adds one such widget, which matches how
-  this was actually asked for — true per-widget-instance isolated state
-  would need extra plumbing (an identifier threaded through the
-  configuration intent) and isn't worth it unless someone actually wants
-  multiple simultaneous cycling widgets.
+- ~~**Tap-to-cycle multi-friend widget.**~~ **Built** — see the "Friend
+  Groups" changelog entry. Scoped by group rather than "all friends";
+  cycle state is keyed per-group-id in `AppGroupStore`, not per-widget-
+  instance (two widgets on the *same* group cycle together — still an
+  accepted simplification, now for a different reason: a group id is a
+  natural, stable key to hang state off, a single global index wouldn't
+  have been).
 
 ## Changelog / Decision Log
 
@@ -995,3 +1003,78 @@ is the entire premise, incompatible with ephemeral content. Documented
 in "Product Positioning" above so this doesn't get re-litigated later.
 
 Sources: [About Instagram — Introducing Instants](https://about.instagram.com/blog/announcements/introducing-instants-for-sharing-in-the-moment), [Metricool — Instagram Instants Explained](https://metricool.com/instagram-instants/), [RUSSH — What is Instagram Instants](https://www.russh.com/instagram-instants-feature-explained/).
+
+### 2026-09-24 — Friend Groups: audience-scoped sharing + group-based widget stacks
+
+**What:** a real change to the app's access-control model, not an
+addition on top of it. `groups`/`group_members`/`instant_shares`
+(migration `00006_groups_and_shared_visibility.sql`) replace the flat
+"any accepted friend sees everything" `instants`/`storage.objects` RLS
+policies with group-scoped visibility: a user sees an instant only if
+they're its poster, or a member of a group it was explicitly shared to.
+
+- **`GroupRepository`** (InstantsKit): create/fetch/delete groups,
+  add/remove members, `fetchMyGroupsWithMembers()`.
+- **Default-group auto-provisioning**, so the old zero-config "friends
+  see my stuff" behavior doesn't break: every user gets an
+  `is_default` "All Friends" group (`ProfileRepository.claimUsername`
+  creates it via `ensureDefaultGroup()`), and accepting a friend request
+  (`FriendshipRepository.respond(accept:)`) adds both parties to each
+  other's default group.
+- **`InstantRepository.postInstant`** gains a `groupIDs` parameter —
+  inserting the instant now also inserts one `instant_shares` row per
+  selected group. `CaptureView`'s review step gained a group chip-picker
+  before Send, pre-selected to the default group.
+- **Widget**: `FriendPickerIntent` → `GroupPickerIntent` (picks a group,
+  not a friend). New interactive `AdvanceGroupStackIntent` — tapping the
+  widget advances to the next member's photo in place, no app launch
+  (iOS 17+ interactive widgets: a plain `AppIntent` with
+  `openAppWhenRun = false`; WidgetKit reloads that widget's timeline
+  automatically once `perform()` returns). `InstantTimelineProvider`/
+  `InstantEntry` now carry a resolved member stack + current index
+  instead of one friend. A lightweight stacked-edge visual (hairline
+  border, no shadow — same language as `RecentPhotosStack`) hints
+  "there's more behind this" when a group has more than one member.
+- **New RLS design detail, found while actually writing the
+  repository, not while planning:** mutual default-group membership
+  can't be inserted by one party alone. When user X accepts a friend
+  request, X needs to (a) add the other person to X's own default group
+  — fine, X owns it — and (b) add *X themselves* to the other person's
+  default group — but X doesn't own that group, so neither reading its
+  id nor inserting into it was possible under the original policy set.
+  Fixed with two more policies: `groups` gets a `select` policy letting
+  an accepted friend read (only) your `is_default` group's id — custom
+  groups stay private — and `group_members` gets an `insert` policy
+  letting a user add *only themselves* (`friend_id = auth.uid()`) to an
+  accepted friend's default group. This is the actual reason the
+  migration ended up with two more policies than the approved plan
+  sketched — the plan's SQL was illustrative, this gap only became
+  visible when writing the real insert flow.
+- **Widget default, confirmed explicitly with the user:** a freshly-
+  added widget shows every friend immediately, not an empty
+  "long-press to configure" state. Implemented via `GroupEntityQuery.
+  defaultResult()` — an `EntityQuery` hook WidgetKit calls to pre-fill a
+  `WidgetConfigurationIntent` parameter before the user has ever opened
+  "Edit Widget" — returning the cached default group.
+- **Groups tab** (new, 5th tab in `MainTabView`): list/create groups,
+  `GroupDetailView` for add/remove members (reads live state from the
+  view model by id rather than holding its own copy, so toggling a
+  member updates immediately).
+
+**Deliberate scope decisions:**
+- Cycle state (`AppGroupStore.stackIndex(forGroupID:)`) is keyed per
+  *group*, not per widget instance — two widgets configured to the same
+  group cycle together. True per-instance isolation would need an
+  identifier threaded through the configuration intent; not worth it
+  unless someone actually stacks the same group on two widgets (see the
+  now-resolved Backlog entry this replaces).
+- Pre-`00006` `instants` rows have no `instant_shares` row and become
+  visible only to their poster under the new policy — accepted, not
+  backfilled; all such rows are this session's dev/test data.
+
+**Not yet done:** the migration needs to be pushed to the live project
+via the Supabase SQL Editor (same manual step as every migration this
+session — no CLI link to the user's account in this environment) and
+then verified end-to-end (two test users, one custom group with a
+subset of friends, confirm a friend *outside* the shared group cannot
+see the new instant while a member can) the same way Phases 2–5 were.

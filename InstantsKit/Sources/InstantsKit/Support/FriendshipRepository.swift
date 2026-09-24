@@ -49,19 +49,47 @@ public final class FriendshipRepository: Sendable {
     /// row — there's no `declined` status (see the schema), so the
     /// simplest correct behavior is "as if it was never sent," letting
     /// either person try again later.
-    public func respond(to friendshipID: UUID, accept: Bool) async throws {
+    public func respond(to friendshipID: UUID, accept: Bool, otherUserID: UUID) async throws {
         if accept {
             _ = try await client
                 .from("friendships")
                 .update(AcceptPayload(status: "accepted", responded_at: .now))
                 .eq("id", value: friendshipID)
                 .execute()
+            // Mutual default-group membership — see migration
+            // 00006's two extra RLS policies for why this needs to be
+            // two separate inserts, neither of which the *other* party
+            // could do on this user's behalf. Best-effort: a friendship
+            // is still valid without it, just won't show up in the
+            // default "All Friends" share until someone re-syncs.
+            try? await addEachOtherToDefaultGroups(otherUserID: otherUserID)
         } else {
             _ = try await client
                 .from("friendships")
                 .delete()
                 .eq("id", value: friendshipID)
                 .execute()
+        }
+    }
+
+    /// Adds the signed-in user to `otherUserID`'s default group (self-
+    /// insert, allowed by the migration's "add themselves to a friend's
+    /// default group" policy) and `otherUserID` to the signed-in user's
+    /// own default group (owner-insert, the existing policy) — together,
+    /// this is what makes "just accept a friend request" keep the old
+    /// zero-config "friends see my stuff" behavior working under the new
+    /// group-scoped sharing model.
+    private func addEachOtherToDefaultGroups(otherUserID: UUID) async throws {
+        guard let me = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        async let myDefaultGroup = GroupRepository.shared.ensureDefaultGroup()
+        async let theirDefaultGroup = GroupRepository.shared.fetchFriendsDefaultGroup(ownerID: otherUserID)
+        let (mine, theirs) = try await (myDefaultGroup, theirDefaultGroup)
+
+        try? await GroupRepository.shared.addMember(groupID: mine.id, friendID: otherUserID)
+        if let theirs {
+            try? await GroupRepository.shared.addMember(groupID: theirs.id, friendID: me)
         }
     }
 

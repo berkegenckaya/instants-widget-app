@@ -72,10 +72,12 @@ final class FriendsViewModel {
     }
 
     func respond(to request: FriendshipWithProfiles, accept: Bool) async {
+        guard let myID else { return }
+        let otherUserID = request.otherProfile(currentUserID: myID).id
         do {
-            try await FriendshipRepository.shared.respond(to: request.id, accept: accept)
+            try await FriendshipRepository.shared.respond(to: request.id, accept: accept, otherUserID: otherUserID)
             incomingRequests.removeAll { $0.id == request.id }
-            if accept, let myID {
+            if accept {
                 let friend = request.otherProfile(currentUserID: myID)
                 friends.append(friend)
                 friendIDs.insert(friend.id)

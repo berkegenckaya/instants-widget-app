@@ -16,14 +16,21 @@ public final class InstantRepository: Sendable {
         let caption: String?
     }
 
-    /// Uploads a photo as a new instant. Every post is kept — v1 briefly
-    /// deleted the previous instant on each new post; changed so a
-    /// user's past instants stay visible as history (see
-    /// `fetchMyInstants`) instead of being discarded. The widget/friend
-    /// view still only ever shows the *latest* one per person — see
-    /// `FriendInstantsSyncService`, which picks the newest per friend
-    /// client-side rather than relying on there being only one row.
-    public func postInstant(imageData: Data, caption: String?) async throws {
+    private struct NewSharePayload: Encodable {
+        let instant_id: UUID
+        let group_id: UUID
+    }
+
+    /// Uploads a photo as a new instant, shared to exactly the groups
+    /// passed in `groupIDs` — this is the audience-control mechanism
+    /// (see migration `00006` and CLAUDE.md's Friend Groups changelog
+    /// entry): nobody sees it unless they're a member of one of these
+    /// groups. Every post is kept — v1 briefly deleted the previous
+    /// instant on each new post; changed so a user's past instants stay
+    /// visible as history (see `fetchMyInstants`) instead of being
+    /// discarded. The widget/friend view still only ever shows the
+    /// *latest visible* one per person — see `FriendInstantsSyncService`.
+    public func postInstant(imageData: Data, caption: String?, groupIDs: [UUID]) async throws {
         guard let me = AuthService.shared.currentUserID else {
             throw ProfileRepositoryError.notSignedIn
         }
@@ -36,14 +43,21 @@ public final class InstantRepository: Sendable {
         )
 
         let trimmedCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
-        _ = try await client
+        let inserted: Instant = try await client
             .from("instants")
             .insert(NewInstantPayload(
                 user_id: me,
                 storage_path: path,
                 caption: (trimmedCaption?.isEmpty ?? true) ? nil : trimmedCaption
             ))
+            .select()
+            .single()
             .execute()
+            .value
+
+        guard !groupIDs.isEmpty else { return }
+        let shares = groupIDs.map { NewSharePayload(instant_id: inserted.id, group_id: $0) }
+        _ = try await client.from("instant_shares").insert(shares).execute()
     }
 
     /// The signed-in user's own instants, newest first — the Profile

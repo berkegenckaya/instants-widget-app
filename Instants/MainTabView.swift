@@ -19,6 +19,11 @@ struct MainTabView: View {
             .tabItem { Label("Friends", systemImage: "person.2") }
 
             NavigationStack {
+                GroupsView()
+            }
+            .tabItem { Label("Groups", systemImage: "person.2.crop.square.stack") }
+
+            NavigationStack {
                 CaptureView()
             }
             .tabItem { Label("Capture", systemImage: "camera") }

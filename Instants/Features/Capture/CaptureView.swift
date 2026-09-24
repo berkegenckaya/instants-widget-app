@@ -11,6 +11,13 @@ struct CaptureView: View {
     @State private var isSending = false
     @State private var errorMessage: String?
 
+    // Audience control (see CLAUDE.md's Friend Groups changelog entry):
+    // which group(s) this instant is shared to. Defaults to the "All
+    // Friends" default group once groups load, so the common case (share
+    // with everyone, today's old behavior) is zero extra taps.
+    @State private var groups: [GroupWithMembers] = []
+    @State private var selectedGroupIDs: Set<UUID> = []
+
     var body: some View {
         ZStack {
             Theme.carbon.ignoresSafeArea()
@@ -33,8 +40,17 @@ struct CaptureView: View {
             await camera.configureIfNeeded()
             camera.start()
             await recents.requestAccessAndLoad()
+            await loadGroups()
         }
         .onDisappear { camera.stop() }
+    }
+
+    private func loadGroups() async {
+        guard let fetched = try? await GroupRepository.shared.fetchMyGroupsWithMembers() else { return }
+        groups = fetched
+        if let defaultGroup = fetched.first(where: { $0.group.isDefault }) {
+            selectedGroupIDs = [defaultGroup.id]
+        }
     }
 
     private var captureLayout: some View {
@@ -112,6 +128,10 @@ struct CaptureView: View {
 
     private func reviewCaptionBar(_ image: UIImage) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            if !groups.isEmpty {
+                groupPicker
+            }
+
             TextField(
                 "",
                 text: $caption,
@@ -160,7 +180,7 @@ struct CaptureView: View {
                 .padding(.vertical, 10)
                 .background(Theme.bone)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
-                .disabled(isSending)
+                .disabled(isSending || selectedGroupIDs.isEmpty)
             }
         }
         .padding(20)
@@ -168,6 +188,40 @@ struct CaptureView: View {
         .background(
             LinearGradient(colors: [.black.opacity(0), .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
         )
+    }
+
+    /// Which group(s) receive this instant — this is the audience-
+    /// control step (see CLAUDE.md's Friend Groups changelog entry).
+    /// Defaults to the "All Friends" default group pre-selected in
+    /// `loadGroups()`, so sharing with everyone (the old behavior) is
+    /// zero extra taps; deselecting it and picking specific groups
+    /// instead is what enables the new per-send audience control.
+    private var groupPicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(groups) { group in
+                    let isSelected = selectedGroupIDs.contains(group.id)
+                    Button {
+                        if isSelected {
+                            selectedGroupIDs.remove(group.id)
+                        } else {
+                            selectedGroupIDs.insert(group.id)
+                        }
+                    } label: {
+                        Text(group.group.name)
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                    }
+                    .foregroundStyle(isSelected ? Theme.carbon : Theme.bone)
+                    .background(isSelected ? Theme.bone : Theme.slate.opacity(0.9))
+                    .overlay(
+                        Capsule().stroke(Theme.line, lineWidth: isSelected ? 0 : 1)
+                    )
+                    .clipShape(Capsule())
+                }
+            }
+        }
     }
 
     private func send(_ image: UIImage) async {
@@ -178,8 +232,16 @@ struct CaptureView: View {
             errorMessage = "Couldn't prepare that photo — try again."
             return
         }
+        guard !selectedGroupIDs.isEmpty else {
+            errorMessage = "Pick at least one group to share with."
+            return
+        }
         do {
-            try await InstantRepository.shared.postInstant(imageData: data, caption: caption)
+            try await InstantRepository.shared.postInstant(
+                imageData: data,
+                caption: caption,
+                groupIDs: Array(selectedGroupIDs)
+            )
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

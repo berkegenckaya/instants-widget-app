@@ -1,11 +1,12 @@
 import Foundation
 import Supabase
 
-/// Pulls the signed-in user's friends + their current instants from
+/// Pulls the signed-in user's friends + their visible instants from
 /// Supabase, downloads each photo, and writes the result into the App
 /// Group cache the widget reads from (see `AppGroupStore`, `ImageCache`).
-/// This is the piece that turns the widget from "wired but empty" (Phase
-/// 1 scaffold) into something showing real data.
+/// Also syncs the user's groups, so the widget's group picker and
+/// tap-to-cycle stacking have something to work from — see
+/// `GroupEntityQuery`/`InstantTimelineProvider` in the widget target.
 ///
 /// Deliberately lives in InstantsKit (not the app target) even though
 /// only the app calls it today, because the widget extension is a
@@ -22,11 +23,14 @@ public final class FriendInstantsSyncService: Sendable {
 
     private init() {}
 
-    /// Fetches every accepted friend (even ones with no photo yet — the
-    /// widget's friend-picker needs to list them regardless), downloads
-    /// whichever ones have a current instant, caches the images, and
-    /// writes the combined result to the App Group store. Returns what it
-    /// wrote, for callers that want to show sync state in the UI.
+    /// Fetches every accepted friend (even ones with no visible photo —
+    /// the widget's group picker needs to list them regardless),
+    /// downloads whichever ones have a current instant *visible to the
+    /// signed-in user* (RLS — see migration `00006` — now does this
+    /// filtering, not an explicit friend-ID list), caches the images,
+    /// and writes the combined result plus the user's groups to the App
+    /// Group store. Returns what it wrote, for callers that want to
+    /// show sync state in the UI.
     @discardableResult
     public func sync() async throws -> [FriendInstant] {
         guard let me = AuthService.shared.currentUserID else {
@@ -35,21 +39,13 @@ public final class FriendInstantsSyncService: Sendable {
 
         let friendships = try await FriendshipRepository.shared.fetchFriends()
         let friends = friendships.map { $0.otherProfile(currentUserID: me) }
-        guard !friends.isEmpty else {
-            AppGroupStore.saveFriendInstants([])
-            return []
-        }
 
-        let friendIDs = friends.map(\.id)
-        // Newest first, then keep only the first (= latest) row per
-        // friend — a person can now have multiple instants over time
-        // (see InstantRepository.postInstant, which stopped deleting the
-        // previous one so a history is kept), but the widget only ever
-        // shows their current one.
+        // RLS on `instants` (migration 00006) already limits this to
+        // rows shared to a group the signed-in user is a member of, or
+        // their own — no explicit friend-ID filter needed here anymore.
         let instants: [Instant] = try await client
             .from("instants")
             .select()
-            .in("user_id", values: friendIDs)
             .order("created_at", ascending: false)
             .execute()
             .value
@@ -61,8 +57,8 @@ public final class FriendInstantsSyncService: Sendable {
         var results: [FriendInstant] = []
         for friend in friends {
             guard let instant = instantsByUserID[friend.id] else {
-                // No photo yet — still include them so the widget's
-                // friend-picker can offer them as a choice.
+                // No visible photo — still include them so widget
+                // configuration can offer them as part of a group.
                 results.append(FriendInstant(friend: friend, instant: nil, cachedImageFileName: nil))
                 continue
             }
@@ -71,7 +67,21 @@ public final class FriendInstantsSyncService: Sendable {
         }
 
         AppGroupStore.saveFriendInstants(results)
+        try? await syncGroups()
         return results
+    }
+
+    private func syncGroups() async throws {
+        let groups = try await GroupRepository.shared.fetchMyGroupsWithMembers()
+        let widgetGroups = groups.map { g in
+            WidgetGroup(
+                id: g.group.id,
+                name: g.group.name,
+                isDefault: g.group.isDefault,
+                memberIDs: g.members.map(\.id)
+            )
+        }
+        AppGroupStore.saveGroups(widgetGroups)
     }
 
     private func downloadAndCache(_ instant: Instant) async throws -> String {
