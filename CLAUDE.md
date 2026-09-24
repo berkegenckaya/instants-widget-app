@@ -127,6 +127,38 @@ without waking the host app. Left as a Phase 2 upgrade rather than v1
 because it's a newer, more complex API layer — the silent-push +
 `reloadAllTimelines()` approach above is simpler to get right first.
 
+## Product Positioning: vs. the real "Instagram Instants"
+
+Researched 2026-09-24 (see changelog entry of the same date for sources)
+because the app's name invites a direct comparison. Worth recording
+plainly since it's a real, deliberate divergence, not an oversight:
+
+**The actual Instagram Instants feature** lives inside Instagram's DM
+tab (or a standalone Instants app) — not a home-screen widget at all.
+It's camera-only (no gallery uploads), **ephemeral** (disappears once
+viewed, or after 24 hours unopened — though the sender's own archive
+keeps it up to a year), has screenshot/screen-record blocking, an
+undo-after-send button, and a recipient-side "snooze." Reactions go to
+DMs. It's structurally a Snapchat-style messaging feature that happens
+to live in Instagram.
+
+**This app is architecturally closer to Locket Widget** than to that:
+a persistent, always-visible home-screen tile showing a friend's latest
+photo until they post a new one, with gallery photos allowed alongside
+the camera, and — as of this session — a dated history the poster can
+browse.
+
+**This is the deliberate, confirmed direction, not a gap to close.** A
+widget is inherently "always there" — that's the entire point of
+building this as a widget instead of an in-app inbox feature. An
+ephemeral, disappearing photo doesn't have a coherent answer to "what
+does the widget show right now" the way a persistent one does. Pivoting
+to true ephemerality would mean abandoning the widget-first premise this
+whole plan is built on, not a compatible feature addition. If Instagram-
+style touches are wanted later without abandoning the widget (e.g. a
+brief post-send undo window), treat those as additive UI details on top
+of the current persistent-photo model, not a re-architecture.
+
 ## Design
 
 **Grounding:** the real product surface isn't the app screens — it's a
@@ -947,3 +979,19 @@ screenshot checks catch layout, not necessarily every interaction path.
 
 **Result:** all four fixed and rebuilt clean; confirmed no icon-related
 build warnings. Phase 7 checklist updated to reflect the icon being done.
+
+### 2026-09-24 — Researched real Instagram Instants; confirmed product direction
+
+Web-researched how Instagram's actual "Instants" feature works (the
+official announcement and independent coverage — see "Product
+Positioning" section above for the full comparison), since the app's
+name invites the comparison and it hadn't been explicitly checked
+before. Finding: real Instagram Instants is ephemeral and DM-based, not
+widget-based at all — this app is architecturally closer to Locket.
+Presented the gap to the user directly; confirmed explicitly that the
+persistent-widget direction is correct and intentional, not something to
+"fix" toward Instagram's actual behavior — a widget being always-visible
+is the entire premise, incompatible with ephemeral content. Documented
+in "Product Positioning" above so this doesn't get re-litigated later.
+
+Sources: [About Instagram — Introducing Instants](https://about.instagram.com/blog/announcements/introducing-instants-for-sharing-in-the-moment), [Metricool — Instagram Instants Explained](https://metricool.com/instagram-instants/), [RUSSH — What is Instagram Instants](https://www.russh.com/instagram-instants-feature-explained/).
