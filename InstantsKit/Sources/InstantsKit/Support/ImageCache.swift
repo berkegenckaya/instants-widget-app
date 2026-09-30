@@ -49,7 +49,13 @@ public enum ImageCache {
     /// 1600px) at once can get the extension killed, so widget views use
     /// this instead of `UIImage(data:)`.
     public static func thumbnail(forFileName fileName: String, maxPixel: CGFloat) -> UIImage? {
-        guard let source = CGImageSourceCreateWithURL(url(forFileName: fileName) as CFURL, nil) else { return nil }
+        thumbnail(at: url(forFileName: fileName), maxPixel: maxPixel)
+    }
+
+    /// Same downsampled decode for any local image file (e.g. the app's
+    /// own-instant cache, which lives outside the App Group).
+    public static func thumbnail(at fileURL: URL, maxPixel: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -60,6 +66,22 @@ public enum ImageCache {
         return UIImage(cgImage: cgImage)
     }
     #endif
+
+    /// True when the cached file exists *and* decodes as an image. Guards
+    /// the sync's cache-hit shortcut: a file that isn't a real image (an
+    /// error body saved by an older build) is treated as a miss and
+    /// replaced instead of rendering as a blank tile until the friend
+    /// posts again.
+    public static func isValidImage(fileName: String) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(url(forFileName: fileName) as CFURL, nil) else { return false }
+        return CGImageSourceGetCount(source) > 0
+    }
+
+    /// Same check for downloaded bytes, before they're written.
+    public static func isImageData(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceGetCount(source) > 0
+    }
 
     public static func data(forFileName fileName: String) -> Data? {
         try? Data(contentsOf: url(forFileName: fileName))

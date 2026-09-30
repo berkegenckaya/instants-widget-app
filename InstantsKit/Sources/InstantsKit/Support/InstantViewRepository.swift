@@ -34,12 +34,29 @@ public final class InstantViewRepository: Sendable {
         await flushPending()
     }
 
-    /// Uploads queued views one at a time so a single rejected row (an
-    /// instant that has since expired or been deleted) can't block the
-    /// rest. Server rejections are dropped; network failures are re-queued.
+    /// Uploads queued views in one batched upsert — this runs at the
+    /// start of every sync, and one request per queued widget tap used to
+    /// hold the whole sync up. If the batch is rejected by the server
+    /// (e.g. one instant has since been deleted, failing its foreign key
+    /// or RLS check), falls back to one row at a time so a single bad row
+    /// still can't block the rest. Server rejections are dropped; network
+    /// failures are re-queued — same semantics as before.
     public func flushPending() async {
         guard let me = AuthService.shared.currentUserID else { return }
         let pending = AppGroupStore.takePendingViews()
+        guard !pending.isEmpty else { return }
+        do {
+            _ = try await client
+                .from("instant_views")
+                .upsert(pending.map { Payload(instant_id: $0, viewer_id: me) }, onConflict: "instant_id,viewer_id", ignoreDuplicates: true)
+                .execute()
+            return
+        } catch is PostgrestError {
+            // Fall through to per-row uploads below.
+        } catch {
+            AppGroupStore.requeuePendingViews(pending)
+            return
+        }
         var retry: [UUID] = []
         for id in pending {
             do {

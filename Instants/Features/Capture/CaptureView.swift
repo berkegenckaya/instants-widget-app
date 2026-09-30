@@ -158,6 +158,7 @@ struct CaptureView: View {
     @State private var showSentConfirmation = false
     @State private var lastSent: Instant?
     @State private var undoTask: Task<Void, Never>?
+    @State private var undoFailed = false
 
     // Audience control (see CLAUDE.md's Friend Groups changelog entry):
     // which group(s) this instant is shared to. Defaults to the "All
@@ -218,6 +219,11 @@ struct CaptureView: View {
             await loadActiveFriendCount()
         }
         .onDisappear { camera.stop() }
+        .alert("Couldn't undo", isPresented: $undoFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your instant is still shared. Check your connection and tap Undo again, or delete it from Calendar.")
+        }
         // This screen's own send (below) bumps InstantsChangeSignal, same
         // as ProfileView/FriendsView already watch — mostly relevant if
         // undo-send changes what counts as "active" locally. A *friend's*
@@ -323,7 +329,7 @@ struct CaptureView: View {
                     RecentPhotosStack(photos: recents.thumbnails) { photo in
                         Task {
                             if let image = await recents.fullImage(for: photo.asset) {
-                                capturedImage = image.squareCropped()
+                                capturedImage = await image.preparedForInstant()
                             }
                         }
                     }
@@ -333,7 +339,7 @@ struct CaptureView: View {
                     Button {
                         Task {
                             if let image = await camera.capturePhoto() {
-                                capturedImage = image.squareCropped()
+                                capturedImage = await image.preparedForInstant()
                             }
                         }
                     } label: {
@@ -434,12 +440,28 @@ struct CaptureView: View {
         .clipShape(Capsule())
     }
 
+    /// A failed undo used to be swallowed (`try?`) — the pill vanished,
+    /// so the user believed the photo was taken back while friends could
+    /// still see it. Now it says so and offers the pill again.
     private func undoLastSend() {
         guard let instant = lastSent else { return }
         undoTask?.cancel()
         withAnimation { lastSent = nil }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        Task { try? await InstantRepository.shared.deleteInstant(instant) }
+        Task {
+            do {
+                try await InstantRepository.shared.deleteInstant(instant)
+                OwnPhotoCache.remove(instant.id)
+            } catch {
+                undoFailed = true
+                withAnimation { lastSent = instant }
+                undoTask = Task {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    withAnimation { lastSent = nil }
+                }
+            }
+        }
     }
 
     private var sentConfirmation: some View {
@@ -565,9 +587,10 @@ struct CaptureView: View {
             .background(Theme.slate)
             .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
             .onChange(of: caption) { _, newValue in
-                if newValue.count > Instant.maxCaptionLength {
-                    caption = String(newValue.prefix(Instant.maxCaptionLength))
-                }
+                // Limited in Unicode scalars (what the server counts), not
+                // characters — see `Instant.clampedCaption`.
+                let clamped = Instant.clampedCaption(newValue)
+                if clamped != newValue { caption = clamped }
             }
 
             if let errorMessage {
@@ -816,7 +839,9 @@ struct CaptureView: View {
     /// without any crop-offset math.
     private func compositeStickers(on image: UIImage, stickers: [PlacedSticker]) -> UIImage {
         guard !stickers.isEmpty else { return image }
-        let renderer = UIGraphicsImageRenderer(size: image.size)
+        // Scale-1 format: `image.size` is pixels here (see
+        // `UIImage.pixelRendererFormat` for the 3x-scale bug this avoids).
+        let renderer = UIGraphicsImageRenderer(size: image.size, format: UIImage.pixelRendererFormat)
         return renderer.image { _ in
             image.draw(at: .zero)
             for sticker in stickers {
@@ -918,7 +943,10 @@ struct CaptureView: View {
         // exactly like a hang (no error, no progress, just a spinner
         // that never finishes) — downscale before compressing so a send
         // actually completes in a reasonable time.
-        guard let data = stickered.resized(maxDimension: 1600).jpegData(compressionQuality: 0.8) else {
+        // `image` already arrives capped at `InstantImageSpec.maxDimension`
+        // (see `preparedForInstant()`); `resized` here is a no-op safety
+        // net for any future entry point that skips that step.
+        guard let data = stickered.resized(maxDimension: InstantImageSpec.maxDimension).jpegData(compressionQuality: 0.8) else {
             errorMessage = "Couldn't prepare that photo — try again."
             return
         }
@@ -932,6 +960,10 @@ struct CaptureView: View {
                 caption: caption,
                 groupIDs: Array(selectedGroupIDs)
             )
+            // The Calendar tab shows this exact photo next — seed its disk
+            // cache with the bytes just uploaded instead of downloading
+            // them back.
+            OwnPhotoCache.store(data, for: sent.id)
             // One small, deliberately minimal moment of delight — see
             // CLAUDE.md's "Design" principle of spending boldness in one
             // place: a single icon, one haptic, no multi-stage animation.

@@ -19,6 +19,10 @@ public enum InstantExpiryReminderScheduler {
     /// "one of ours" and route to Capture, without hardcoding the
     /// literal string a second time.
     public static let identifier = "instant-expiry-reminder"
+    /// Which instant the pending reminder is about, so deleting/undoing
+    /// *that* instant can cancel it (it used to fire anyway: "Your
+    /// Instant just expired" for a photo you'd already taken back).
+    private static let scheduledInstantKey = "instantExpiryReminder.instantID"
 
     public static func requestAuthorizationIfNeeded() async {
         // Identical body to StreakReminderScheduler's — kept as a
@@ -35,9 +39,10 @@ public enum InstantExpiryReminderScheduler {
     /// safety pattern as `StreakReminderScheduler.reschedule`, so
     /// posting a second instant within the visibility window replaces
     /// rather than stacks the pending reminder.
-    public static func reschedule(postedAt: Date) async {
+    public static func reschedule(postedAt: Date, instantID: UUID) async {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        UserDefaults.standard.set(instantID.uuidString, forKey: scheduledInstantKey)
 
         let fireDate = postedAt.addingTimeInterval(FriendInstantsSyncService.visibilityWindow)
         let interval = fireDate.timeIntervalSinceNow
@@ -51,5 +56,16 @@ public enum InstantExpiryReminderScheduler {
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
         try? await center.add(request)
+    }
+
+    /// Cancels the pending reminder if it belongs to `instantID`.
+    public static func cancel(ifFor instantID: UUID) {
+        guard UserDefaults.standard.string(forKey: scheduledInstantKey) == instantID.uuidString else { return }
+        cancelAll()
+    }
+
+    public static func cancelAll() {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
+        UserDefaults.standard.removeObject(forKey: scheduledInstantKey)
     }
 }

@@ -31,35 +31,42 @@ struct InstantWidgetView: View {
             // fills the default "All Friends" group on a fresh add.
             emptyState(text: "Long-press to\nchoose a group")
         } else if entry.stack.isEmpty {
-            // Nobody is in the group at all — nothing to advance to, so
-            // this is the one stateful case that's correctly not a tap
-            // target (a group with members is always advanceable, even
-            // when the *current* member hasn't posted yet).
+            // Nobody is in the group at all — nothing to advance to.
             emptyState(text: "No one in\nthis group yet")
-        } else if family == .systemMedium && entry.stack.count > 1 {
-            Button(intent: advanceIntent) { mediumTiles }
-                .buttonStyle(.plain)
-                .containerBackground(.black, for: .widget)
-        } else if let current = entry.current {
-            homeSingleTileTapTarget(current)
-                .containerBackground(.black, for: .widget)
+        } else if let featured = entry.featured {
+            if family == .systemMedium && entry.photoIndices.count > 1 {
+                Button(intent: advanceIntent) { mediumTiles }
+                    .buttonStyle(.plain)
+                    .containerBackground(.black, for: .widget)
+            } else {
+                homeSingleTileTapTarget(featured)
+                    .containerBackground(.black, for: .widget)
+            }
+        } else {
+            // Members exist but none has a current photo. Friends who
+            // haven't posted are skipped instead of shown as "waiting for
+            // X" (product decision 2026-09-30), so there's no one to
+            // show — tapping opens Capture to post your own.
+            Link(destination: WidgetDeepLink.capture) {
+                emptyState(text: "No new\ninstants yet")
+            }
         }
     }
 
     /// The single-tile home surface (small widget, or medium with just
-    /// one member): `Button(intent:)` when there's someone else to
-    /// advance to, or a `Link` that opens the app instead when the
+    /// one member who has a photo): `Button(intent:)` when there's someone
+    /// else to advance to, or a `Link` that opens the app instead when the
     /// shown member is the only one with a photo — `AppIntent.
     /// openAppWhenRun` has to be a static `Bool`, so that fork can't be
     /// decided inside `AdvanceGroupStackIntent.perform()`, only here at
     /// render time (see that intent's own doc comment).
     @ViewBuilder
-    private func homeSingleTileTapTarget(_ current: FriendInstant) -> some View {
-        if WidgetStack.membersWithPhotoCount(entry.stack) >= 2 {
-            Button(intent: advanceIntent) { singleTile(current) }
+    private func homeSingleTileTapTarget(_ featured: FriendInstant) -> some View {
+        if entry.photoIndices.count >= 2 {
+            Button(intent: advanceIntent) { singleTile(featured) }
                 .buttonStyle(.plain)
         } else {
-            Link(destination: WidgetDeepLink.capture) { singleTile(current) }
+            Link(destination: WidgetDeepLink.capture) { singleTile(featured) }
         }
     }
 
@@ -76,12 +83,14 @@ struct InstantWidgetView: View {
 
     /// One friend filling the whole tile (small widget, or a medium
     /// widget whose group has a single member).
+    /// Only ever called with a member who has a cached photo; the slate
+    /// fallback covers the rare case the file itself can't be decoded.
     @ViewBuilder
     private func singleTile(_ current: FriendInstant) -> some View {
         if let uiImage = photo(current, maxPixel: family == .systemMedium ? 900 : 520) {
             stackedPhotoContent(uiImage: uiImage, current: current)
         } else {
-            waitingContent(username: current.friend.username)
+            Theme.slate
         }
     }
 
@@ -132,18 +141,21 @@ struct InstantWidgetView: View {
                 .padding(8)
         }
         .overlay(alignment: .topLeading) {
-            if entry.stack.count > 1 {
+            if entry.photoIndices.count > 1 {
                 pageDots.padding(10)
             }
         }
     }
 
-    /// Position within the stack, capped so it never grows into chrome.
+    /// Position among members *with a photo* (the only ones shown),
+    /// capped at 6 dots so it never grows into chrome. With more than 6,
+    /// the 6 shown slide along with the featured member — a plain
+    /// `prefix(6)` left no dot highlighted from the 7th person on.
     private var pageDots: some View {
         HStack(spacing: 3) {
-            ForEach(0..<min(entry.stack.count, 6), id: \.self) { index in
+            ForEach(Self.dotWindow(entry.photoIndices, featured: entry.featuredIndex), id: \.self) { index in
                 Circle()
-                    .fill(.white.opacity(index == entry.currentIndex ? 0.95 : 0.4))
+                    .fill(.white.opacity(index == entry.featuredIndex ? 0.95 : 0.4))
                     .frame(width: 5, height: 5)
             }
         }
@@ -157,7 +169,7 @@ struct InstantWidgetView: View {
     /// surface you need to tell whose is whose.
     private var mediumTiles: some View {
         HStack(spacing: 2) {
-            ForEach(entry.window(count: 3)) { item in
+            ForEach(entry.photoWindow(count: 3)) { item in
                 mediumTile(item)
             }
         }
@@ -202,6 +214,15 @@ struct InstantWidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// Up to `maxDots` consecutive entries of `indices` that include
+    /// `featured`, for the page-dot rows.
+    static func dotWindow(_ indices: [Int], featured: Int?, maxDots: Int = 6) -> [Int] {
+        guard indices.count > maxDots else { return indices }
+        let position = featured.flatMap { indices.firstIndex(of: $0) } ?? 0
+        let start = min(max(0, position - maxDots / 2), indices.count - maxDots)
+        return Array(indices[start..<(start + maxDots)])
+    }
+
     /// Small mood emoji chip — only drawn when the friend set one.
     @ViewBuilder
     private func moodBadge(_ emoji: String?) -> some View {
@@ -211,22 +232,6 @@ struct InstantWidgetView: View {
                 .padding(4)
                 .background(.black.opacity(0.45), in: Circle())
         }
-    }
-
-    /// A group member is selected but hasn't posted yet — still inside
-    /// the same tap-to-advance Button, so tapping skips to the next
-    /// member instead of opening the app.
-    private func waitingContent(username: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: "person.2.crop.square.stack")
-                .font(.title2)
-            Text("Waiting for\n\(username)'s\nfirst instant")
-                .font(.caption)
-                .multilineTextAlignment(.center)
-        }
-        .foregroundStyle(Theme.fog)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(16)
     }
 
     private func emptyState(text: String) -> some View {
@@ -252,13 +257,9 @@ struct InstantWidgetView: View {
     /// desaturated style — the photo is a small crop, not the hero. They
     /// only show members who have a photo (see `WidgetStack`), and tap
     /// to move to the next such member.
-    private var featuredIndex: Int? {
-        WidgetStack.featuredIndex(in: entry.stack, from: entry.currentIndex)
-    }
+    private var featuredIndex: Int? { entry.featuredIndex }
 
-    private var featured: FriendInstant? {
-        featuredIndex.map { entry.stack[$0] }
-    }
+    private var featured: FriendInstant? { entry.featured }
 
     private var lockScreenIntent: AdvanceGroupStackIntent {
         AdvanceGroupStackIntent(groupID: entry.groupID ?? UUID())
@@ -370,10 +371,10 @@ struct InstantWidgetView: View {
     /// that tapping cycles through friends.
     @ViewBuilder
     private var stackDots: some View {
-        let withPhotos = entry.stack.indices.filter { entry.stack[$0].cachedImageFileName != nil }
+        let withPhotos = entry.photoIndices
         if withPhotos.count > 1 {
             HStack(spacing: 3) {
-                ForEach(Array(withPhotos.prefix(6)), id: \.self) { index in
+                ForEach(Self.dotWindow(withPhotos, featured: featuredIndex), id: \.self) { index in
                     Circle()
                         .fill(index == featuredIndex ? Color.primary : Color.primary.opacity(0.35))
                         .frame(width: 5, height: 5)

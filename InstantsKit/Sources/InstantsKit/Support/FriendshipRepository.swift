@@ -35,14 +35,33 @@ public final class FriendshipRepository: Sendable {
         let responded_at: Date
     }
 
-    public func sendRequest(to addresseeID: UUID) async throws {
+    /// If `addresseeID` already sent *you* a pending request, this accepts
+    /// it instead of creating a second, reverse-direction row (which is
+    /// how the "same friend listed twice" crash used to start). Returns
+    /// true when that happened, i.e. you're now friends.
+    @discardableResult
+    public func sendRequest(to addresseeID: UUID) async throws -> Bool {
         guard let me = AuthService.shared.currentUserID else {
             throw ProfileRepositoryError.notSignedIn
+        }
+        struct Row: Decodable { let id: UUID }
+        let reverse: [Row] = try await client
+            .from("friendships")
+            .select("id")
+            .eq("requester_id", value: addresseeID)
+            .eq("addressee_id", value: me)
+            .eq("status", value: "pending")
+            .execute()
+            .value
+        if let existing = reverse.first {
+            try await respond(to: existing.id, accept: true, otherUserID: addresseeID)
+            return true
         }
         _ = try await client
             .from("friendships")
             .insert(NewFriendshipPayload(requester_id: me, addressee_id: addresseeID, status: "pending"))
             .execute()
+        return false
     }
 
     /// Accepting sets status to `accepted`; declining just deletes the
@@ -154,6 +173,21 @@ public final class FriendshipRepository: Sendable {
             .eq("status", value: "accepted")
             .execute()
             .value
+    }
+
+    /// Accepted friends as profiles, one per person. Before migration
+    /// `00018` two people could end up with two accepted rows (A→B and
+    /// B→A), which listed a friend twice and crashed code keying a
+    /// dictionary by friend id — deduplicated here as well so an existing
+    /// duplicate can't do that again.
+    public func fetchFriendProfiles() async throws -> [Profile] {
+        guard let me = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        var seen = Set<UUID>()
+        return try await fetchFriends()
+            .map { $0.otherProfile(currentUserID: me) }
+            .filter { seen.insert($0.id).inserted }
     }
 
     /// Usernames the signed-in user has already sent a pending request to

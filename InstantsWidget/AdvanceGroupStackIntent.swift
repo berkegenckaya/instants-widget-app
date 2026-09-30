@@ -13,8 +13,9 @@ import InstantsKit
 /// time — `openAppWhenRun` has to be a static `Bool`, so that decision
 /// can't be made inside `perform()`. See that file's tap-target helpers.)
 ///
-/// State: advances a per-*group* index in `AppGroupStore` (see its docs
-/// for why per-group rather than per-widget-instance). WidgetKit
+/// State: advances a per-*group* featured friend id in `AppGroupStore`
+/// (see its docs for why an id, and why per-group rather than
+/// per-widget-instance). WidgetKit
 /// automatically reloads the timeline for the widget the button lives
 /// in once `perform()` returns — no manual `WidgetCenter` call needed
 /// here.
@@ -42,7 +43,7 @@ struct AdvanceGroupStackIntent: AppIntent {
         let stack = WidgetStack.members(of: group)
         guard !stack.isEmpty else { return .result() }
 
-        let current = AppGroupStore.stackIndex(forGroupID: id) % stack.count
+        let current = WidgetStack.currentIndex(in: stack, groupID: id)
         let shown = WidgetStack.featuredIndex(in: stack, from: current) ?? current
         let next = WidgetStack.featuredIndex(in: stack, from: shown + 1) ?? shown
         // No OTHER member has a photo — nothing to advance to. In
@@ -52,7 +53,7 @@ struct AdvanceGroupStackIntent: AppIntent {
         // Guarded here too so a stale timeline snapshot can't still
         // produce a same-index writeback (the exact bug this replaces).
         guard next != shown else { return .result() }
-        AppGroupStore.setStackIndex(next, forGroupID: id)
+        AppGroupStore.setFeaturedFriendID(stack[next].friend.id, forGroupID: id)
 
         // A tap-through counts as "seen" (iOS can't report a passive
         // glance): the photo tapped away from and the one now in front.

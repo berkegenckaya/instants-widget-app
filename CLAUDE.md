@@ -2259,3 +2259,265 @@ button before trusting item 1's fix further. **None of these five are
 device-verified yet** — per this project's standing rule, confirm each
 on a real device (especially item 4's new group-vs-default exclusivity,
 since it changes real send behavior) before the next TestFlight build.
+
+### 2026-09-30 — Performance/UX batch (items 1–9 of a code-review list)
+
+Found by reading the code, not from a tester report. Before changing
+anything, each item was checked against earlier fixes and product
+decisions in this doc. Four needed a design adjustment so nothing
+regressed; each adjustment is noted in its item below.
+
+1. **Image pipeline was running at 3x resolution (real bug).**
+   `UIGraphicsImageRenderer(size:)` defaults to the screen scale.
+   - `resized(maxDimension: 1600)` actually produced **4800×4800px**
+     uploads.
+   - `squareCropped()` on a 12MP capture built a ~9000×9000px
+     (~330MB) bitmap on the main thread.
+   - `compositeStickers` built another bitmap of the same size.
+
+   Fix: every renderer now uses `UIImage.pixelRendererFormat`
+   (scale 1). Both capture paths call `preparedForInstant()`, which does
+   crop and downscale to `InstantImageSpec.maxDimension` (1600) in one
+   pass, off the main thread. Recents now request 1600px from Photos
+   instead of `PHImageManagerMaximumSize`.
+
+   Sticker placement still works in square, normalized coordinates, and
+   sticker fonts scale with image width, so stickers look the same at
+   the lower resolution. The avatar upload (`resized(512)`) also
+   becomes a true 512px image.
+
+2. **`sync()` fetched every visible instant ever.** It now filters on
+   the server with
+   `created_at >= min(now - visibilityWindow, UTC midnight)`. The UTC
+   midnight bound keeps the own-posts-today data the streak reminder
+   needs.
+
+3. **Overlapping syncs.** Launch alone fired three. The new
+   `SyncCoalescer` doesn't simply join a run that's already going,
+   because a push for a new post could join a sync that started before
+   that post existed and miss it. Instead, callers that arrive during a
+   run share the *next* run. Every caller gets a sync that started
+   after it asked, and at most two runs exist at once.
+
+4. **Widget kept an expired photo up to 30 extra minutes.** The
+   timeline now adds an entry at each shown photo's expiry time.
+   `WidgetStack.members(of:at:)` evaluates `expireIfStale` at that
+   entry's date instead of `Date()`.
+
+5. **Social grid and viewer decoded full JPEGs synchronously in
+   `body`.** They now use `CachedPhotoView`: downsampled decode, run
+   off the main thread, with an in-memory `ThumbnailCache`.
+
+6. **Calendar changes:**
+   - Tab re-appearance reloads are throttled to 60s (`loadIfStale`).
+     Posting and pull-to-refresh still force a full load.
+   - `instantsByDay` is stored instead of recomputed once per day cell.
+   - View counts and reaction counts are fetched in chunks of 100 ids,
+     in parallel. They're still fetched for the whole history, because
+     history rows show them too (dropping them was considered and
+     rejected).
+   - The History list is lazy.
+   - Own photos now load through `OwnPhotoCache` (app Caches dir,
+     keyed by instant id, downsampled). Previously it was `AsyncImage`
+     over a fresh signed URL each session. `CaptureView.send` seeds
+     this cache with the uploaded bytes, and deleting an instant removes
+     its file. A non-200 download is never cached.
+
+7. **`fetchMyGroupsWithMembers`: 2+N requests → 2.** It now uses one
+   `groups` query with `group_members → profiles` embedded, plus the
+   batched streaks read. Members are explicitly ordered by `added_at`,
+   because member order is the widget's stack order and must not depend
+   on the order Postgres happens to return rows in.
+
+8. **`flushPending()`** does one batched upsert. If the server rejects
+   it (`PostgrestError`, e.g. one row references a deleted instant), it
+   falls back to per-row uploads. The rules are unchanged: rows the
+   server rejects are dropped, and rows that hit a network failure are
+   re-queued.
+
+9. **`sync()` requests run concurrently:** view flush, friends, groups,
+   and instants. The App Group write order is unchanged: friend
+   instants, then groups, then the stack-index reset.
+
+**Verified:**
+- `swift build` (InstantsKit) passes.
+- `xcodebuild` of the Instants scheme for Simulator succeeds, **and
+  it compiled the widget extension too** (the swift-clocks CLI failure
+  from 2026-09-29 didn't reproduce).
+- The new queries were live-checked with two throwaway anonymous
+  accounts, which were deleted afterwards via `delete_my_account`:
+  - The group embed with ordered members returned correctly.
+  - The `created_at=gte.` filter returns the friend's row, and returns
+    nothing with a future cutoff.
+  - A batch view upsert succeeds, and a duplicate upsert is ignored.
+  - A batch containing a bad row returns 403, which triggers the
+    per-row fallback.
+
+**Not device-verified yet.** Priorities: capture → sticker → send
+(item 1), and a friend's photo disappearing from the widget right at
+2h (item 4).
+
+**Noticed, not fixed (out of scope):**
+`FriendInstantsSyncService.downloadAndCache` doesn't check the HTTP
+status, so an error body could be cached as a friend's photo. The
+same guard as `OwnPhotoCache` should be added.
+
+### 2026-09-30 — Widget skips friends with no current photo
+
+User request: no more "Waiting for X's first instant" tile. A friend
+without a current photo (never posted, or past the 2h window) is now
+skipped on every home-screen surface, the same way the lock screen
+already worked:
+- The small widget shows the first member with a photo, starting from
+  the current position.
+- The medium widget lays out only members who have a photo.
+- The page dots count only members who have a photo.
+- If nobody in the group has a photo, the widget shows "No new instants
+  yet", and tapping it opens Capture.
+
+`InstantEntry.stack` **deliberately keeps the full member list**, and
+only rendering filters it (`photoIndices`/`featured`/`photoWindow`).
+`AppGroupStore.stackIndex` indexes into the full member order. So does
+`FriendInstantsSyncService.resetStackIndexesForNewPosts` (the 09-29
+"newest post surfaces first" fix). Filtering the stack itself would
+shift those indices. Tap-to-advance already skipped members without a
+photo (09-29), so the intent needed no change.
+
+Builds for Simulator (app + widget). Not device-verified yet.
+
+### 2026-09-30 — Full logic review: 12 app bugs, 4 widget bugs, 1 security hole
+
+This was a full read-through of the app and widget logic ahead of
+submitting to the App Store. Every fix below comes from a failure path
+actually traced in the code, not a guess. Two of the problems (A1 and S)
+were also reproduced live against the production project, using
+throwaway anonymous accounts that were deleted afterwards.
+
+**Security (S) — anyone could force a friendship.** The 00001
+`friendships` update policy let *either* participant change `status`.
+That meant a requester could accept their own request with a single
+REST call. Confirmed live. After that, 00006's "add yourself to an
+accepted friend's default group" policy let them see the other person's
+"All Friends" instants without consent.
+
+Fix: migration `00018` restricts updates to the addressee. The only
+client code that accepts requests (`FriendshipRepository.respond`)
+already runs as the addressee, so nothing in the app needed to change.
+
+**App bugs:**
+
+- **A1 — two people adding each other crashed the app.** `unique
+  (requester_id, addressee_id)` only works in one direction, and search
+  showed "Add" to someone who had already requested you. The result
+  was two rows for the same pair (confirmed live); once both were
+  accepted, the friend appeared twice and
+  `Dictionary(uniqueKeysWithValues:)` crashed. Fixes:
+  - `00018` collapses existing duplicates and adds a unique index on
+    the pair regardless of direction.
+  - Search now shows "Accept" to someone who already requested you.
+  - `sendRequest` accepts an existing reverse request instead of
+    inserting a new row.
+  - The friend list is deduplicated (`fetchFriendProfiles`).
+- **A2 — after sign-out, the device kept receiving the old account's
+  pushes.** Fixes:
+  - `signOut(deviceToken:)` unregisters the token while the session
+    still exists.
+  - The `register_device_token` RPC (`00018`) detaches the token from
+    any other account when someone signs in.
+  - Pending and delivered local notifications are cleared, along with
+    `OwnPhotoCache`.
+- **A3 — a network error sent existing users to the username screen.**
+  `fetchOwnProfile` used `.single()`, which throws for zero rows too,
+  so "no profile yet" and "request failed" looked identical. Saving on
+  that screen then failed with "username taken". Fixes:
+  - `fetchOwnProfile` now returns nil for no row and throws only on
+    real failures.
+  - `RootView` has a `.failed` stage with a retry button.
+  - Token-refresh and user-updated events no longer re-run routing
+    while the user is already in the app.
+- **A4 — new users got no pushes in their first session.** After a
+  username was claimed, the app went straight to ready without
+  registering the device token or running a sync. It now goes through
+  the same `becomeReady` path as a normal launch.
+- **A5 — a failed Undo was silent.** The error was swallowed with
+  `try?`, so users thought the photo was taken back while it was still
+  shared. Undo now shows an alert and brings the pill back. Deleting an
+  instant (Undo or Calendar) also cancels the "expired" reminder when it
+  belongs to that instant (`InstantExpiryReminderScheduler.cancel(ifFor:)`).
+- **A6 — emoji captions could fail on the server.** The 60-character
+  limit was checked with `String.count` (grapheme clusters), but
+  Postgres `char_length` counts Unicode scalars. 👨‍👩‍👧‍👦 counts as 1
+  in Swift and 7 in Postgres. Captions are now limited by
+  `Instant.clampedCaption` (scalar-based, never cuts an emoji in half).
+- **A7 — posting wasn't atomic.** `postInstant` now rolls back earlier
+  steps when a later one fails:
+  - If the row insert fails, the uploaded photo is removed from
+    Storage.
+  - If the share insert fails, the row and the photo are both removed.
+  - Previously the user was left with an invisible post and created a
+    duplicate on retry.
+- **A8 / W2 — widget stale after changes made in the app.**
+  - `sync()` now reloads widget timelines itself. Most in-app callers
+    never did, so the widget could lag by up to 30 minutes.
+  - `syncInBackground()` runs after accepting, adding or removing a
+    friend, blocking, and group create/edit/delete.
+- **A9 — the viewer could crash when the feed changed under it.**
+  `FriendsView` now passes the viewer a snapshot (`viewerItems`)
+  instead of the live list, and `current` is clamped to a valid index.
+- **A10 — friend requests didn't refresh on other tabs.** The
+  `FriendshipChangeSignal` reload only ran when the Friends segment was
+  already open. It now reloads unconditionally, and opening the Friends
+  segment also reloads.
+- **A11 — double-tapping the shutter hung a capture.** The second tap
+  overwrote the first capture's continuation, so the first never
+  finished. A capture already in flight now makes a second one return
+  nil.
+- **A12 — the viewer showed the previous page's reaction.** It is now
+  reset per page, and a failed request only rolls back the reaction if
+  the user is still on that photo.
+
+**Widget bugs:**
+
+- **W1 — the stack position was stored as an index.** The index
+  shifted when a member was removed, and the sync and the widget
+  counted over different lists (the widget drops non-friends). The
+  widget could jump to, or feature, the wrong person. It is now stored
+  as a friend id (`AppGroupStore.featuredFriendID`), shared by the
+  provider, `AdvanceGroupStackIntent` and the sync's "feature the
+  newest post" logic (`featureNewPosts`). A post only counts as "new"
+  once its photo is actually cached, so a download that failed and then
+  succeeded still gets featured.
+- **W3 — an error body could be cached as a photo.** HTTP status and
+  image validity are now checked before caching. A cache hit requires a
+  decodable file (`ImageCache.isValidImage`), so a bad file left by an
+  older build heals itself on the next sync.
+- **W4 — with more than 6 photos, no page dot was highlighted.** The
+  six dots now slide along with the featured member (`dotWindow`).
+
+**Also done:**
+
+- `00018` adds a trigger: ending a friendship removes each person from
+  every group the other owns. This closes the "custom group still
+  grants visibility after unfriending" gap that was previously accepted
+  as a limitation.
+- `UsernameRules`: new or changed usernames must be 3–20 characters of
+  a–z, 0–9, `.` and `_`, and input is lowercased as typed. Existing
+  legacy usernames stay valid.
+- `00019` makes usernames unique regardless of case. It's a separate
+  migration because it fails if two existing accounts already differ
+  only by case; the file has a query to find them.
+
+**To deploy:** run `00018` and then `00019` in the SQL Editor. The app
+works before they're applied: `register_device_token` falls back to the
+old upsert. But the security hole and the duplicate-pair crash are only
+fixed on the server once `00018` is in.
+
+**Verified:**
+- `swift build` and `xcodebuild` (app + widget) succeed with zero
+  warnings in project code.
+- The security hole (S) and the duplicate pair (A1) were reproduced
+  live **before** the fix.
+- The new SQL was **not executed** anywhere: there's no local Postgres
+  and Docker isn't running. It was reviewed by hand.
+
+**Not device-verified yet.**

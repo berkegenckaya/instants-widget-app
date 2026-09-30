@@ -26,9 +26,21 @@ public final class DeviceTokenRepository: Sendable {
     /// `environment` is "development" for Debug builds (Xcode/TestFlight
     /// via Xcode) and "production" for App Store builds — see
     /// `#if DEBUG` at the call site in the app target.
+    ///
+    /// Goes through the `register_device_token` RPC (migration `00018`),
+    /// which also detaches this token from any *other* account — a phone
+    /// belongs to whoever is signed in on it now. Falls back to the plain
+    /// upsert if that migration hasn't been applied yet.
     public func register(token: String, environment: String) async throws {
         guard let me = AuthService.shared.currentUserID else {
             throw ProfileRepositoryError.notSignedIn
+        }
+        struct Params: Encodable { let p_token: String; let p_environment: String }
+        do {
+            try await client.rpc("register_device_token", params: Params(p_token: token, p_environment: environment)).execute()
+            return
+        } catch is PostgrestError {
+            // RPC missing (00018 not pushed yet) — fall through.
         }
         _ = try await client
             .from("device_tokens")
@@ -36,6 +48,20 @@ public final class DeviceTokenRepository: Sendable {
                 TokenPayload(user_id: me, token: token, environment: environment, updated_at: .now),
                 onConflict: "user_id,token"
             )
+            .execute()
+    }
+
+    /// Stops pushes for the signed-in account on this device — called
+    /// before signing out, while the session (and so RLS access to the
+    /// row) still exists. Without it the phone kept receiving the
+    /// previous account's notifications after sign-out.
+    public func unregister(token: String) async throws {
+        guard let me = AuthService.shared.currentUserID else { return }
+        _ = try await client
+            .from("device_tokens")
+            .delete()
+            .eq("user_id", value: me)
+            .eq("token", value: token)
             .execute()
     }
 }

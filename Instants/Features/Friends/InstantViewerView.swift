@@ -21,7 +21,9 @@ struct InstantViewerView: View {
         _selection = State(initialValue: startIndex)
     }
 
-    private var current: FriendInstant { items[selection] }
+    /// Clamped — `items` is a snapshot and never empty (see FriendsView),
+    /// but an out-of-range page must never crash the viewer.
+    private var current: FriendInstant { items[min(max(selection, 0), items.count - 1)] }
 
     var body: some View {
         TabView(selection: $selection) {
@@ -36,24 +38,27 @@ struct InstantViewerView: View {
         .overlay(alignment: .top) { topBar }
         .overlay(alignment: .bottom) { bottomBar }
         .task(id: selection) {
+            // Clear first: the previous friend's reaction used to stay
+            // highlighted on the new page until this fetch returned.
+            myReaction = nil
             guard let instant = current.instant else { return }
             await InstantViewRepository.shared.recordView(of: instant.id)
             myReaction = try? await ReactionRepository.shared.myReaction(to: instant.id)
         }
     }
 
-    @ViewBuilder
+    /// Decoded off the main thread and cached (see `CachedPhotoView`) —
+    /// used to read + decode the full JPEG synchronously in `body` for
+    /// every page on every re-render. Instants are uploaded at most
+    /// `InstantImageSpec.maxDimension` px, so that's the decode cap.
     private func photo(_ item: FriendInstant) -> some View {
-        if let fileName = item.cachedImageFileName,
-           let data = ImageCache.data(forFileName: fileName),
-           let uiImage = UIImage(data: data) {
-            Image(uiImage: uiImage)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            Theme.carbon
-        }
+        CachedPhotoView(
+            fileName: item.cachedImageFileName,
+            maxPixel: InstantImageSpec.maxDimension,
+            contentMode: .fit,
+            placeholder: Theme.carbon
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var topBar: some View {
@@ -136,7 +141,9 @@ struct InstantViewerView: View {
                     try await ReactionRepository.shared.react(to: instant.id, emoji: emoji)
                 }
             } catch {
-                myReaction = previous
+                // Only roll back if we're still on that photo — not onto
+                // whatever page the user swiped to meanwhile.
+                if current.instant?.id == instant.id { myReaction = previous }
             }
         }
     }

@@ -83,7 +83,7 @@ struct ProfileView: View {
         }
         .task {
             profile = try? await ProfileRepository.shared.fetchOwnProfile()
-            friendCount = (try? await FriendshipRepository.shared.fetchFriends().count) ?? 0
+            friendCount = (try? await FriendshipRepository.shared.fetchFriendProfiles().count) ?? 0
         }
         .task { await groupsViewModel.load() }
         .sheet(isPresented: $showingCreateGroup) { createGroupSheet }
@@ -313,11 +313,17 @@ struct ProfileView: View {
     // MARK: - Account actions
 
     private func signOut() {
-        run { try await AccountRepository.shared.signOut() }
+        run {
+            try await AccountRepository.shared.signOut(deviceToken: PendingDeviceToken.current)
+            OwnPhotoCache.removeAll()
+        }
     }
 
     private func deleteAccount() {
-        run { try await AccountRepository.shared.deleteAccount() }
+        run {
+            try await AccountRepository.shared.deleteAccount()
+            OwnPhotoCache.removeAll()
+        }
     }
 
     private func run(_ work: @escaping () async throws -> Void) {

@@ -69,9 +69,11 @@ struct CalendarView: View {
         // themselves already animate via `.contentTransition(
         // .numericText())` in `streakRow`.
         .sensoryFeedback(.success, trigger: viewModel.streakIncreaseTrigger)
-        // onAppear (not .task) so switching away and back after posting
-        // elsewhere refreshes this.
-        .onAppear { Task { await viewModel.load() } }
+        // onAppear (not .task) so switching away and back refreshes this
+        // (e.g. streaks after the daily cron) — throttled, since every
+        // tab switch used to fire the full set of requests. Posting and
+        // pull-to-refresh still force a reload (see below).
+        .onAppear { Task { await viewModel.loadIfStale() } }
         .sheet(item: $activityInstant) { instant in
             InstantActivitySheet(instant: instant)
         }
@@ -196,7 +198,7 @@ struct CalendarView: View {
         let isToday = calendar.isDateInToday(day)
         let content = ZStack {
             if let instant {
-                SignedPhoto(instant: instant, viewModel: viewModel)
+                SignedPhoto(instant: instant, viewModel: viewModel, maxPixel: 160)
             } else {
                 Theme.slate.opacity(0.5)
             }
@@ -320,8 +322,12 @@ struct CalendarView: View {
 
                 if !viewModel.history.isEmpty {
                     section(title: "History") {
-                        ForEach(viewModel.history) { instant in
-                            historyRow(instant)
+                        // Lazy so a long history doesn't load every row's
+                        // photo up front.
+                        LazyVStack(spacing: 8) {
+                            ForEach(viewModel.history) { instant in
+                                historyRow(instant)
+                            }
                         }
                     }
                 }
@@ -374,7 +380,7 @@ struct CalendarView: View {
 
     private func historyRow(_ instant: Instant) -> some View {
         HStack(spacing: 12) {
-            SignedPhoto(instant: instant, viewModel: viewModel)
+            SignedPhoto(instant: instant, viewModel: viewModel, maxPixel: 180)
                 .frame(width: 52, height: 52)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
 
@@ -418,35 +424,50 @@ struct CalendarView: View {
     }
 }
 
-/// Loads and displays one instant's photo from a signed URL fetched
-/// on-demand as this view appears — see `CalendarViewModel.signedURL`.
-/// Shared by the Activity segment's rows and the Calendar segment's day
-/// cells, so a photo appearing in both only fetches its signed URL once
-/// (cached by `CalendarViewModel.signedURLs`).
+/// One of the user's own instant photos. Served from `OwnPhotoCache`
+/// (disk) + `ThumbnailCache` (memory), downsampled to `maxPixel` and
+/// decoded off the main thread; only a cache miss goes to the network
+/// (signed URL, cached by `CalendarViewModel.signedURLs`, then a single
+/// download written to disk). Was `AsyncImage` over a signed URL — full-
+/// size downloads for 44pt day cells, repeated every session.
 private struct SignedPhoto: View {
     let instant: Instant
     let viewModel: CalendarViewModel
+    /// Longest side to decode at, in pixels.
+    var maxPixel: CGFloat = InstantImageSpec.maxDimension
 
-    @State private var url: URL?
+    @State private var image: UIImage?
 
     var body: some View {
         Group {
-            if let url {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        Theme.slate
-                    }
-                }
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Theme.slate
             }
         }
-        .task {
-            url = await viewModel.signedURL(for: instant)
+        .task(id: instant.id) {
+            await load()
         }
+    }
+
+    private var memoryKey: String { "own/\(instant.id.uuidString)" }
+
+    private func load() async {
+        if let cached = ThumbnailCache.shared.image(fileName: memoryKey, maxPixel: maxPixel) {
+            image = cached
+            return
+        }
+        if !OwnPhotoCache.contains(instant.id) {
+            guard let url = await viewModel.signedURL(for: instant),
+                  let response = try? await URLSession.shared.data(from: url),
+                  (response.1 as? HTTPURLResponse)?.statusCode == 200 else { return }
+            // Never cache an error body as if it were the photo.
+            OwnPhotoCache.store(response.0, for: instant.id)
+        }
+        guard let decoded = await OwnPhotoCache.thumbnail(for: instant.id, maxPixel: maxPixel) else { return }
+        ThumbnailCache.shared.store(decoded, fileName: memoryKey, maxPixel: maxPixel)
+        image = decoded
     }
 }
 

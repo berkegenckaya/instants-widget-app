@@ -121,30 +121,40 @@ public final class GroupRepository: Sendable {
     /// resolved — what the Groups screen and the capture-flow group
     /// picker both need.
     ///
-    /// Fetches every group's members concurrently (a `TaskGroup`, not a
-    /// sequential loop) — with N groups this used to be N back-to-back
-    /// round trips before returning anything, which is exactly the kind
-    /// of "why is Capture/Profile slow to load" delay real usage
-    /// surfaced. Streaks were already a single batched call; only the
-    /// per-group members fetch needed this.
+    /// One PostgREST request with `group_members -> profiles` embedded,
+    /// run concurrently with the batched streaks read — was 2 + N round
+    /// trips (groups, then streaks, then one members fetch per group).
+    /// Same RLS as `fetchMembers` (the embed goes through the same
+    /// `group_members` select policy). Members are ordered by `added_at`
+    /// explicitly: that order is the widget's stack order (see
+    /// `WidgetStack.members(of:)`), so it must not depend on whatever
+    /// order Postgres happens to return rows in.
     public func fetchMyGroupsWithMembers() async throws -> [GroupWithMembers] {
-        let groups = try await fetchMyGroups()
-        let streaks = (try? await fetchStreaks(groupIDs: groups.map(\.id))) ?? [:]
-        let membersByGroupID = await withTaskGroup(of: (UUID, [Profile]).self) { taskGroup in
-            for group in groups {
-                taskGroup.addTask {
-                    let members = (try? await self.fetchMembers(groupID: group.id)) ?? []
-                    return (group.id, members)
-                }
-            }
-            var result: [UUID: [Profile]] = [:]
-            for await (groupID, members) in taskGroup {
-                result[groupID] = members
-            }
-            return result
+        guard let me = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
         }
-        return groups.map { group in
-            GroupWithMembers(group: group, members: membersByGroupID[group.id] ?? [], streak: streaks[group.id])
+        struct MemberRow: Decodable { let friend: Profile }
+        struct Row: Decodable {
+            let group: Group
+            let members: [Profile]
+            enum CodingKeys: String, CodingKey { case group_members }
+            init(from decoder: Decoder) throws {
+                group = try Group(from: decoder)
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                members = try container.decode([MemberRow].self, forKey: .group_members).map(\.friend)
+            }
+        }
+        let rows: [Row] = try await client
+            .from("groups")
+            .select("*, group_members(added_at, friend:profiles!group_members_friend_id_fkey(*))")
+            .eq("owner_id", value: me)
+            .order("created_at", ascending: true)
+            .order("added_at", ascending: true, referencedTable: "group_members")
+            .execute()
+            .value
+        let streaks = (try? await fetchStreaks(groupIDs: rows.map(\.group.id))) ?? [:]
+        return rows.map { row in
+            GroupWithMembers(group: row.group, members: row.members, streak: streaks[row.group.id])
         }
     }
 

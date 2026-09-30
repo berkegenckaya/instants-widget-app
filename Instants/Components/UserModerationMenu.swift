@@ -66,6 +66,9 @@ struct UserModerationMenu: View {
         Task {
             do {
                 try await ModerationRepository.shared.block(userID: profile.id)
+                // Their photo must leave the widget now, not after the
+                // next unrelated sync (up to 30 min).
+                FriendInstantsSyncService.shared.syncInBackground()
                 onBlocked()
             } catch {
                 notice = "Couldn't block this user. Try again."

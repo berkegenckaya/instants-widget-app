@@ -101,8 +101,11 @@ final class CameraController: NSObject {
         }
     }
 
+    /// Returns nil if a capture is already in flight: a double-tapped
+    /// shutter used to overwrite the first capture's continuation, so that
+    /// first call never returned.
     func capturePhoto() async -> UIImage? {
-        guard isConfigured else { return nil }
+        guard isConfigured, photoContinuation == nil else { return nil }
         return await withCheckedContinuation { continuation in
             self.photoContinuation = continuation
             let settings = AVCapturePhotoSettings()

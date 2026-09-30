@@ -47,7 +47,7 @@ struct EditProfileView: View {
                 field(title: "Display name", text: $displayName, prompt: "Your name", capitalize: true)
                 field(title: "Username", text: $username, prompt: "username", capitalize: false)
 
-                Text("Friends find you by username (3–20 characters).")
+                Text("Friends find you by username (\(UsernameRules.hint)).")
                     .font(.footnote)
                     .foregroundStyle(Theme.fog)
 
@@ -162,7 +162,9 @@ struct EditProfileView: View {
 
     private var canSave: Bool {
         guard let original else { return false }
-        let validUsername = (3...20).contains(trimmedUsername.count)
+        // An unchanged legacy username (from before `UsernameRules`) stays
+        // saveable, so editing only the display name still works.
+        let validUsername = trimmedUsername == original.username || UsernameRules.isValid(trimmedUsername)
         let changed = trimmedUsername != original.username
             || trimmedDisplayName != (original.displayName ?? "")
         return validUsername && changed

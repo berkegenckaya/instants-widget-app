@@ -11,7 +11,18 @@ import Observation
 @Observable
 final class CalendarViewModel {
     private(set) var profile: Profile?
-    private(set) var instants: [Instant] = []
+    private(set) var instants: [Instant] = [] {
+        didSet { instantsByDay = Self.groupByDay(instants) }
+    }
+    /// Own instants grouped by local calendar day, for the monthly
+    /// grid — deliberately the device's calendar/timezone rather than
+    /// the UTC day the streak cron evaluates on. Stored (recomputed only
+    /// when `instants` changes); it used to be a computed property that
+    /// regrouped the whole history once per day cell, 42 times a render.
+    private(set) var instantsByDay: [Date: [Instant]] = [:]
+    private var lastLoadedAt: Date?
+    /// How long a tab re-appearance may reuse the last load.
+    private static let reloadThrottle: TimeInterval = 60
     private(set) var signedURLs: [UUID: URL] = [:]
     /// Seen-by count and reaction tallies per own instant.
     private(set) var viewCounts: [UUID: Int] = [:]
@@ -35,12 +46,17 @@ final class CalendarViewModel {
     var current: Instant? { instants.first }
     var history: [Instant] { Array(instants.dropFirst()) }
 
-    /// Own instants grouped by local calendar day, for the monthly
-    /// grid — deliberately the device's calendar/timezone rather than
-    /// the UTC day the streak cron evaluates on.
-    var instantsByDay: [Date: [Instant]] {
+    private static func groupByDay(_ instants: [Instant]) -> [Date: [Instant]] {
         let calendar = Calendar.current
         return Dictionary(grouping: instants) { calendar.startOfDay(for: $0.createdAt) }
+    }
+
+    /// For tab re-appearance: skips the reload if the last successful one
+    /// was under a minute ago. Posting (`InstantsChangeSignal`) and
+    /// pull-to-refresh call `load()` directly and are never throttled.
+    func loadIfStale() async {
+        if let lastLoadedAt, Date().timeIntervalSince(lastLoadedAt) < Self.reloadThrottle { return }
+        await load()
     }
 
     func load() async {
@@ -63,9 +79,16 @@ final class CalendarViewModel {
             }
             hasLoadedOnce = true
 
+            // Both in parallel, and in id chunks: every row of the
+            // Activity history shows these, but a single `in (...)`
+            // filter over the whole (never-deleted) history made the
+            // request URL grow without bound.
             let ids = instantsResult.map(\.id)
-            viewCounts = (try? await InstantViewRepository.shared.viewCounts(for: ids)) ?? [:]
-            reactionSummaries = (try? await ReactionRepository.shared.summaries(for: ids)) ?? [:]
+            async let counts = Self.chunked(ids) { try await InstantViewRepository.shared.viewCounts(for: $0) }
+            async let summaries = Self.chunked(ids) { try await ReactionRepository.shared.summaries(for: $0) }
+            viewCounts = await counts
+            reactionSummaries = await summaries
+            lastLoadedAt = Date()
             // Streak-reminder scheduling itself now happens inside
             // `FriendInstantsSyncService.sync()` — called from Capture/
             // Social/Widget setup far more often than this tab is
@@ -84,8 +107,29 @@ final class CalendarViewModel {
         do {
             try await InstantRepository.shared.deleteInstant(instant)
             instants.removeAll { $0.id == instant.id }
+            OwnPhotoCache.remove(instant.id)
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Runs `fetch` over `ids` in chunks of 100, concurrently, merging
+    /// the dictionaries. A failed chunk is skipped (same best-effort
+    /// behavior as the old single `try?` call).
+    private static func chunked<Value: Sendable>(
+        _ ids: [UUID],
+        fetch: @escaping @Sendable ([UUID]) async throws -> [UUID: Value]
+    ) async -> [UUID: Value] {
+        let chunks = stride(from: 0, to: ids.count, by: 100).map { Array(ids[$0..<min($0 + 100, ids.count)]) }
+        return await withTaskGroup(of: [UUID: Value].self) { group in
+            for chunk in chunks {
+                group.addTask { (try? await fetch(chunk)) ?? [:] }
+            }
+            var merged: [UUID: Value] = [:]
+            for await part in group {
+                merged.merge(part) { first, _ in first }
+            }
+            return merged
         }
     }
 

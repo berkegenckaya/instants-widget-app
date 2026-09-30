@@ -35,6 +35,14 @@ struct UsernameSetupView: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
                 .padding(.horizontal, 32)
                 .padding(.top, 8)
+                .onChange(of: username) { _, newValue in
+                    let normalized = UsernameRules.normalized(newValue)
+                    if normalized != newValue { username = normalized }
+                }
+
+            Text(UsernameRules.hint)
+                .font(.footnote)
+                .foregroundStyle(Theme.fog)
 
             if let errorMessage {
                 Text(errorMessage)
@@ -69,8 +77,7 @@ struct UsernameSetupView: View {
     }
 
     private var isValidUsername: Bool {
-        let trimmed = username.trimmingCharacters(in: .whitespaces)
-        return trimmed.count >= 3 && trimmed.count <= 20
+        UsernameRules.isValid(username)
     }
 
     private func save() async {
@@ -78,9 +85,7 @@ struct UsernameSetupView: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            let profile = try await ProfileRepository.shared.claimUsername(
-                username.trimmingCharacters(in: .whitespaces)
-            )
+            let profile = try await ProfileRepository.shared.claimUsername(username)
             onProfileCreated(profile)
         } catch ProfileRepositoryError.usernameTaken {
             errorMessage = "That username is taken — try another."

@@ -17,17 +17,23 @@ public final class ProfileRepository: Sendable {
 
     private init() {}
 
+    /// `nil` means "signed in, but no profile row yet" (needs a username);
+    /// a thrown error means the fetch itself failed (offline, server
+    /// error). Those two used to be indistinguishable — `.single()` throws
+    /// for zero rows too — which is how a network hiccup sent existing
+    /// users to the username-claim screen.
     public func fetchOwnProfile() async throws -> Profile? {
         guard let userID = AuthService.shared.currentUserID else {
             throw ProfileRepositoryError.notSignedIn
         }
-        return try await client
+        let rows: [Profile] = try await client
             .from("profiles")
             .select()
             .eq("id", value: userID)
-            .single()
+            .limit(1)
             .execute()
             .value
+        return rows.first
     }
 
     /// Claims a username for the signed-in user by inserting their

@@ -13,6 +13,11 @@ struct FriendsView: View {
     @State private var tab: Tab = .instants
     @State private var friendPendingRemoval: Profile?
     @State private var viewingIndex: Int?
+    /// Snapshot of `postedItems` taken when the viewer opens. The viewer
+    /// used to get the live list, so a feed reload while it was open
+    /// (e.g. right after blocking someone from it) could shrink the list
+    /// under its current page and crash on `items[selection]`.
+    @State private var viewerItems: [FriendInstant] = []
     @State private var seenIDs = AppGroupStore.seenInstantIDs()
 
     /// Only friends with a current visible instant show up in the grid —
@@ -47,8 +52,8 @@ struct FriendsView: View {
         ), onDismiss: {
             seenIDs = AppGroupStore.seenInstantIDs()
         }) {
-            if let index = viewingIndex {
-                InstantViewerView(items: postedItems, startIndex: index) {
+            if let index = viewingIndex, viewerItems.indices.contains(index) {
+                InstantViewerView(items: viewerItems, startIndex: index) {
                     Task { await refreshAfterBlock() }
                 }
             }
@@ -63,6 +68,9 @@ struct FriendsView: View {
         .task { await viewModel.loadAll() }
         .task(id: tab) {
             if tab == .instants { await feedViewModel.load() }
+            // `.task { loadAll() }` above only runs once per session; the
+            // Friends segment should show current requests when opened.
+            if tab == .friends { await viewModel.loadAll() }
         }
         // Same staleness fix as CalendarView — see InstantsChangeSignal:
         // a friend's new instant otherwise wouldn't show here until this
@@ -75,8 +83,10 @@ struct FriendsView: View {
         // accepted push arriving on this device (bumped from AppDelegate,
         // see FriendshipChangeSignal) otherwise wouldn't show here until
         // this tab was freshly re-selected after a relaunch.
+        // Reloads regardless of which segment is showing — it used to
+        // bail out unless Friends was already open, so a request arriving
+        // while on Instants never appeared when switching over.
         .onChange(of: FriendshipChangeSignal.shared.version) {
-            guard tab == .friends else { return }
             Task { await viewModel.loadAll() }
         }
         // A friend-request/accepted notification tap sets this so the
@@ -184,6 +194,14 @@ struct FriendsView: View {
                 Text("Friends")
                     .font(.footnote)
                     .foregroundStyle(Theme.fog)
+            } else if viewModel.incomingRequesterIDs.contains(profile.id) {
+                // They already asked you — accept rather than send a
+                // second request the other way.
+                Button("Accept") {
+                    Task { await viewModel.sendRequest(to: profile) }
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.bone)
             } else if viewModel.pendingOutgoingIDs.contains(profile.id) {
                 Text("Requested")
                     .font(.footnote)
@@ -270,7 +288,10 @@ struct FriendsView: View {
                 } else {
                     LazyVGrid(columns: gridColumns, spacing: 3) {
                         ForEach(Array(postedItems.enumerated()), id: \.element.id) { index, item in
-                            feedTile(item) { viewingIndex = index }
+                            feedTile(item) {
+                                viewerItems = postedItems
+                                viewingIndex = index
+                            }
                         }
                     }
                 }
@@ -329,17 +350,10 @@ struct FriendsView: View {
         await feedViewModel.load()
     }
 
-    @ViewBuilder
+    /// Downsampled, off-main-thread decode (see `CachedPhotoView`) — a
+    /// 3-column tile is ~130pt wide, so ~450px is plenty at 3x.
     private func feedThumbnail(_ item: FriendInstant) -> some View {
-        if let fileName = item.cachedImageFileName,
-           let data = ImageCache.data(forFileName: fileName),
-           let uiImage = UIImage(data: data) {
-            Image(uiImage: uiImage)
-                .resizable()
-                .scaledToFill()
-        } else {
-            Theme.slate
-        }
+        CachedPhotoView(fileName: item.cachedImageFileName, maxPixel: 450)
     }
 
     // MARK: - Shared row shell

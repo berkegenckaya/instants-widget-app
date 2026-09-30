@@ -7,7 +7,28 @@ import Foundation
 public struct Instant: Codable, Identifiable, Hashable, Sendable {
     /// Server-enforced max length — keep in sync with the
     /// `instants_caption_length` check constraint in the migration.
+    ///
+    /// Counted in Unicode scalars, which is what Postgres' `char_length`
+    /// counts — *not* Swift's `String.count` (grapheme clusters). A family
+    /// emoji is 1 grapheme but 7 scalars, so a caption that looked like it
+    /// fit could be rejected by the server after the photo had already
+    /// been uploaded. Use `clampedCaption(_:)` to enforce it.
     public static let maxCaptionLength = 60
+
+    /// `text` cut to at most `maxCaptionLength` Unicode scalars, dropping
+    /// whole characters from the end (never half an emoji).
+    public static func clampedCaption(_ text: String) -> String {
+        guard text.unicodeScalars.count > maxCaptionLength else { return text }
+        var result = ""
+        var scalarCount = 0
+        for character in text {
+            let size = character.unicodeScalars.count
+            guard scalarCount + size <= maxCaptionLength else { break }
+            result.append(character)
+            scalarCount += size
+        }
+        return result
+    }
 
     public let id: UUID
     public let userID: UUID

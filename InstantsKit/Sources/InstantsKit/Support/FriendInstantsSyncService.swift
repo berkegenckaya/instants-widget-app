@@ -1,5 +1,8 @@
 import Foundation
 import Supabase
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 /// Pulls the signed-in user's friends + their visible instants from
 /// Supabase, downloads each photo, and writes the result into the App
@@ -43,6 +46,10 @@ public final class FriendInstantsSyncService: Sendable {
 
     private init() {}
 
+    /// See `SyncCoalescer` — overlapping callers share one run instead of
+    /// each firing their own full round of network requests.
+    private let coalescer = SyncCoalescer<[FriendInstant]>()
+
     /// Fetches every accepted friend (even ones with no visible photo —
     /// the widget's group picker needs to list them regardless),
     /// downloads whichever ones have a current instant *visible to the
@@ -51,28 +58,64 @@ public final class FriendInstantsSyncService: Sendable {
     /// and writes the combined result plus the user's groups to the App
     /// Group store. Returns what it wrote, for callers that want to
     /// show sync state in the UI.
+    ///
+    /// Also asks WidgetKit to redraw once the cache is written — every
+    /// caller used to have to remember that, and most in-app ones
+    /// (Social refresh, Capture's chip, …) didn't, so the widget kept
+    /// showing the old cache for up to 30 minutes.
     @discardableResult
     public func sync() async throws -> [FriendInstant] {
+        try await coalescer.run { [self] in
+            let results = try await performSync()
+            #if canImport(WidgetKit)
+            WidgetCenter.shared.reloadAllTimelines()
+            #endif
+            return results
+        }
+    }
+
+    /// Fire-and-forget sync, for after a local change that affects what
+    /// the widget/feed should show (accepting or removing a friend,
+    /// blocking, editing a group) — those used to leave the widget stale
+    /// until some unrelated sync happened to run.
+    public func syncInBackground() {
+        Task { _ = try? await sync() }
+    }
+
+    private func performSync() async throws -> [FriendInstant] {
         guard let me = AuthService.shared.currentUserID else {
             throw ProfileRepositoryError.notSignedIn
         }
 
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-Self.visibilityWindow)
+        // Only rows that can matter: friends' instants inside the
+        // visibility window, plus the caller's own posts since UTC
+        // midnight (for the streak reminder below). Was an unfiltered
+        // select of every visible instant ever — history is never
+        // deleted, so that grew without bound on every sync.
+        let fetchSince = min(cutoff, Self.startOfUTCDay(now))
+
+        // Independent requests run concurrently — this used to be a
+        // strict chain (views → friends → instants → downloads → groups).
         // Widget taps are recorded offline in the App Group; upload them.
-        await InstantViewRepository.shared.flushPending()
-
-        let friendships = try await FriendshipRepository.shared.fetchFriends()
-        let friends = friendships.map { $0.otherProfile(currentUserID: me) }
-
+        async let flushedViews: Void = InstantViewRepository.shared.flushPending()
+        async let fetchedFriends = FriendshipRepository.shared.fetchFriendProfiles()
+        async let fetchedGroups = try? GroupRepository.shared.fetchMyGroupsWithMembers()
         // RLS on `instants` (migration 00006) already limits this to
         // rows shared to a group the signed-in user is a member of, or
         // their own — no explicit friend-ID filter needed here anymore.
-        let instants: [Instant] = try await client
+        async let fetchedInstants: [Instant] = client
             .from("instants")
             .select()
+            .gte("created_at", value: ISO8601DateFormatter().string(from: fetchSince))
             .order("created_at", ascending: false)
             .execute()
             .value
-        let cutoff = Date().addingTimeInterval(-Self.visibilityWindow)
+
+        let friends = try await fetchedFriends
+        let instants = try await fetchedInstants
+
         var mutableInstantsByUserID: [UUID: Instant] = [:]
         for instant in instants where instant.createdAt >= cutoff && mutableInstantsByUserID[instant.userID] == nil {
             mutableInstantsByUserID[instant.userID] = instant
@@ -85,9 +128,14 @@ public final class FriendInstantsSyncService: Sendable {
         // post since the last sync) can be told apart from "same photo,
         // synced again" below — see the stack-index reset this drives.
         let previousInstantIDByFriendID: [UUID: UUID] = Dictionary(
-            uniqueKeysWithValues: AppGroupStore.loadFriendInstants().compactMap { previous in
-                previous.instant.map { (previous.friend.id, $0.id) }
-            }
+            // Only photos that actually made it into the cache count as
+            // "already seen by the widget" — if a download failed last
+            // time, the retry that succeeds should still feature it.
+            AppGroupStore.loadFriendInstants().compactMap { previous in
+                guard previous.cachedImageFileName != nil else { return nil }
+                return previous.instant.map { (previous.friend.id, $0.id) }
+            },
+            uniquingKeysWith: { first, _ in first }
         )
 
         // Downloads run concurrently (a `TaskGroup`), not one friend at a
@@ -123,20 +171,24 @@ public final class FriendInstantsSyncService: Sendable {
         // same photo, synced again" (which must NOT reset anyone's
         // browsing position on the widget).
         let friendIDsWithNewPost = Set(results.compactMap { item -> UUID? in
-            guard let instant = item.instant else { return nil }
+            guard let instant = item.instant, item.cachedImageFileName != nil else { return nil }
             return previousInstantIDByFriendID[item.friend.id] != instant.id ? item.friend.id : nil
         })
 
         AppGroupStore.saveFriendInstants(results)
-        if let groups = try? await syncGroups() {
+
+        // Same write order as before (friend instants, then groups, then
+        // the stack reset that reads both) — only the *fetch* moved up.
+        if let groups = await fetchedGroups {
+            saveGroups(groups)
             // A friend's new post should always surface as the widget's
             // front-facing photo, not require tapping through a stale
             // cycle position to reach it — see CLAUDE.md's 2026-09-29
             // "most recent instant isn't shown first" changelog entry.
-            // Must run after saveFriendInstants/syncGroups above, since
+            // Must run after saveFriendInstants/saveGroups above, since
             // WidgetStack.members(of:) reads both from the App Group
             // cache this just wrote.
-            resetStackIndexesForNewPosts(friendIDsWithNewPost: friendIDsWithNewPost, groups: groups)
+            featureNewPosts(friendIDsWithNewPost: friendIDsWithNewPost, groups: groups)
 
             // Piggybacks on this sync's already-fetched `instants` (RLS
             // includes the caller's own rows) rather than a separate
@@ -149,40 +201,44 @@ public final class FriendInstantsSyncService: Sendable {
                 postedToday: hasPostedTodayUTC(instants, userID: me)
             )
         }
+        await flushedViews
         return results
     }
 
+    private static func startOfUTCDay(_ date: Date) -> Date {
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        return utcCalendar.startOfDay(for: date)
+    }
+
     /// For every group containing at least one friend who just posted a
-    /// new instant, points that group's widget stack at whichever of
-    /// those friends posted most recently — the "always show the newest"
+    /// new instant, features whichever of those friends posted most
+    /// recently on that group's widget — the "always show the newest"
     /// rule. Groups with no newly-posted member are left untouched, so a
     /// user mid-browse on an unrelated group isn't reset by an unrelated
-    /// sync.
-    private func resetStackIndexesForNewPosts(friendIDsWithNewPost: Set<UUID>, groups: [GroupWithMembers]) {
+    /// sync. Stored by friend id (see `AppGroupStore.featuredFriendID`).
+    private func featureNewPosts(friendIDsWithNewPost: Set<UUID>, groups: [GroupWithMembers]) {
         guard !friendIDsWithNewPost.isEmpty else { return }
-        let allFriendInstants = AppGroupStore.loadFriendInstants()
-        let instantByFriendID = Dictionary(uniqueKeysWithValues: allFriendInstants.map { ($0.friend.id, $0) })
+        let instantByFriendID = Dictionary(
+            AppGroupStore.loadFriendInstants().map { ($0.friend.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         for group in groups {
-            let memberIDs = group.members.map(\.id)
-            let newlyPostedMemberIDs = memberIDs.filter { friendIDsWithNewPost.contains($0) }
-            guard !newlyPostedMemberIDs.isEmpty else { continue }
-
+            let newlyPosted = group.members.map(\.id).filter { friendIDsWithNewPost.contains($0) }
             // If several members in this group posted since the last
             // sync, feature whoever's post is the most recent of them.
-            let featured = newlyPostedMemberIDs.max { lhs, rhs in
+            let featured = newlyPosted.max { lhs, rhs in
                 let lhsDate = instantByFriendID[lhs]?.instant?.createdAt ?? .distantPast
                 let rhsDate = instantByFriendID[rhs]?.instant?.createdAt ?? .distantPast
                 return lhsDate < rhsDate
             }
-            guard let featured, let index = memberIDs.firstIndex(of: featured) else { continue }
-            AppGroupStore.setStackIndex(index, forGroupID: group.id)
+            guard let featured else { continue }
+            AppGroupStore.setFeaturedFriendID(featured, forGroupID: group.id)
         }
     }
 
-    @discardableResult
-    private func syncGroups() async throws -> [GroupWithMembers] {
-        let groups = try await GroupRepository.shared.fetchMyGroupsWithMembers()
+    private func saveGroups(_ groups: [GroupWithMembers]) {
         let widgetGroups = groups.map { g in
             WidgetGroup(
                 id: g.group.id,
@@ -192,7 +248,6 @@ public final class FriendInstantsSyncService: Sendable {
             )
         }
         AppGroupStore.saveGroups(widgetGroups)
-        return groups
     }
 
     private func hasPostedTodayUTC(_ instants: [Instant], userID: UUID) -> Bool {
@@ -211,13 +266,19 @@ public final class FriendInstantsSyncService: Sendable {
         // even when unchanged, burning Supabase's free-tier egress
         // budget for no reason.
         let fileName = ImageCache.fileName(forInstantID: instant.id)
-        if ImageCache.data(forFileName: fileName) != nil {
+        if ImageCache.isValidImage(fileName: fileName) {
             return fileName
         }
         let signedURL = try await client.storage
             .from(Self.bucket)
             .createSignedURL(path: instant.storagePath, expiresIn: Self.signedURLExpirySeconds)
-        let (data, _) = try await URLSession.shared.data(from: signedURL)
+        let (data, response) = try await URLSession.shared.data(from: signedURL)
+        // Never cache an error body (expired URL, 4xx/5xx) as the photo —
+        // the file name is the instant id, so a bad file used to stick as
+        // a blank widget tile until the friend posted again.
+        guard (response as? HTTPURLResponse)?.statusCode == 200, ImageCache.isImageData(data) else {
+            throw URLError(.cannotDecodeContentData)
+        }
         return try ImageCache.store(data, forInstantID: instant.id)
     }
 }

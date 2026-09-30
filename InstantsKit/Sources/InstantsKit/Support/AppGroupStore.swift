@@ -15,6 +15,7 @@ public enum AppGroupStore {
     private static let friendInstantsKey = "friendInstants"
     private static let groupsKey = "widgetGroups"
     private static let stackIndexKeyPrefix = "groupStackIndex."
+    private static let featuredKeyPrefix = "groupFeaturedFriend."
     private static let seenKey = "seenInstantIDs"
     private static let pendingViewsKey = "pendingViewIDs"
     private static let maxSeenRemembered = 500
@@ -99,24 +100,29 @@ public enum AppGroupStore {
         defaults?.removeObject(forKey: groupsKey)
         defaults?.removeObject(forKey: seenKey)
         defaults?.removeObject(forKey: pendingViewsKey)
-        for key in defaults?.dictionaryRepresentation().keys ?? [:].keys where key.hasPrefix(stackIndexKeyPrefix) {
+        for key in defaults?.dictionaryRepresentation().keys ?? [:].keys
+        where key.hasPrefix(stackIndexKeyPrefix) || key.hasPrefix(featuredKeyPrefix) {
             defaults?.removeObject(forKey: key)
         }
     }
 
     /// Which member of a group's stack is currently front-facing on the
-    /// widget — advanced by `AdvanceGroupStackIntent` on tap. Keyed per
-    /// group id (not per widget instance): two widgets configured to the
-    /// *same* group will cycle together; two widgets on *different*
-    /// groups cycle independently. See CLAUDE.md's Backlog note on why
-    /// true per-widget-instance isolation isn't built — not worth the
-    /// extra plumbing unless someone actually stacks the same group twice.
-    public static func stackIndex(forGroupID groupID: UUID) -> Int {
-        defaults?.integer(forKey: stackIndexKeyPrefix + groupID.uuidString) ?? 0
+    /// widget — advanced by `AdvanceGroupStackIntent` on tap, and pointed
+    /// at a friend's brand-new post by `FriendInstantsSyncService`. Keyed
+    /// per group id (not per widget instance): two widgets configured to
+    /// the *same* group cycle together; see CLAUDE.md's Backlog note.
+    ///
+    /// Stored as the friend's **id**, not a position (it was a position
+    /// until 2026-09-30): positions shifted whenever a member was removed
+    /// from the group, and the sync and the widget counted positions over
+    /// different lists (the widget drops members who aren't friends), so
+    /// the widget could jump to — or feature — the wrong person.
+    public static func featuredFriendID(forGroupID groupID: UUID) -> UUID? {
+        defaults?.string(forKey: featuredKeyPrefix + groupID.uuidString).flatMap(UUID.init(uuidString:))
     }
 
-    public static func setStackIndex(_ index: Int, forGroupID groupID: UUID) {
-        defaults?.set(index, forKey: stackIndexKeyPrefix + groupID.uuidString)
+    public static func setFeaturedFriendID(_ friendID: UUID, forGroupID groupID: UUID) {
+        defaults?.set(friendID.uuidString, forKey: featuredKeyPrefix + groupID.uuidString)
     }
 }
 

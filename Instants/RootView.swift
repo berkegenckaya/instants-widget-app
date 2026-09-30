@@ -1,7 +1,6 @@
 import SwiftUI
 import InstantsKit
 import Supabase
-import WidgetKit
 
 /// Routes between sign-in, username setup, and the signed-in app based on
 /// Supabase's auth state. Listens to `authStateChanges` (rather than
@@ -13,6 +12,10 @@ struct RootView: View {
         case onboarding
         case needsAuth
         case needsUsername
+        /// Signed in, but the profile couldn't be fetched (offline, server
+        /// error). Distinct from `.needsUsername` on purpose — see
+        /// `refreshStage`.
+        case failed
         case ready(Profile)
     }
 
@@ -22,6 +25,11 @@ struct RootView: View {
     private static let hasSeenOnboardingKey = "hasSeenOnboarding"
 
     @State private var stage: Stage = .loading
+
+    private var isReady: Bool {
+        if case .ready = stage { return true }
+        return false
+    }
 
     var body: some View {
         Group {
@@ -40,17 +48,49 @@ struct RootView: View {
                 AuthView()
             case .needsUsername:
                 UsernameSetupView { profile in
-                    stage = .ready(profile)
+                    becomeReady(with: profile)
                 }
+            case .failed:
+                failedView
             case .ready:
                 MainTabView()
             }
         }
         .task {
-            for await (_, session) in SupabaseService.shared.client.auth.authStateChanges {
+            for await (event, session) in SupabaseService.shared.client.auth.authStateChanges {
+                // Token refreshes (hourly) and profile metadata updates
+                // don't change who is signed in — re-running the whole
+                // routing on them used to bounce a signed-in user to the
+                // username screen whenever the profile fetch hit a network
+                // blip, and fired a full sync every hour.
+                if (event == .tokenRefreshed || event == .userUpdated), isReady { continue }
                 await refreshStage(session: session)
             }
         }
+    }
+
+    private var failedView: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.largeTitle)
+                .foregroundStyle(Theme.fog)
+            Text("Couldn't reach Instants.\nCheck your connection and try again.")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Theme.fog)
+            Button("Try again") {
+                stage = .loading
+                Task { await refreshStage(session: SupabaseService.shared.client.auth.currentSession) }
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.bone)
+            .padding(.horizontal, 24)
+            .frame(height: 44)
+            .background(Theme.slate)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.carbon)
     }
 
     private func refreshStage(session: Session?) async {
@@ -61,36 +101,42 @@ struct RootView: View {
         }
         do {
             if let profile = try await ProfileRepository.shared.fetchOwnProfile() {
-                stage = .ready(profile)
-                // Best-effort — a widget lagging behind by one sync cycle
-                // is fine (the timeline provider's periodic reload policy
-                // is the real safety net); a failure here shouldn't block
-                // showing the signed-in home screen.
-                Task {
-                    _ = try? await FriendInstantsSyncService.shared.sync()
-                    WidgetCenter.shared.reloadAllTimelines()
-                }
-                // Retries registering a device token that arrived at
-                // launch, before sign-in completed — see
-                // AppDelegate/PendingDeviceToken.
-                if let token = PendingDeviceToken.current {
-                    Task {
-                        try? await DeviceTokenRepository.shared.register(
-                            token: token,
-                            environment: PendingDeviceToken.environment
-                        )
-                    }
-                }
+                becomeReady(with: profile)
             } else {
+                // Genuinely no profile row yet — `fetchOwnProfile` returns
+                // nil only for that case now, never for a failed request.
                 stage = .needsUsername
             }
         } catch {
-            // No profile row yet reads as "not found" via PostgREST, not
-            // always a thrown error — but a real fetch failure (e.g.
-            // network) also has to land somewhere. Treat it the same as
-            // "needs username" so the user isn't stuck on a spinner; the
-            // claim step will surface any real error.
-            stage = .needsUsername
+            // A failed fetch is NOT "needs username" (that used to send
+            // existing users to the claim screen, where saving then failed
+            // as "username taken"). Stay in the app if already in it;
+            // otherwise offer a retry.
+            if !isReady { stage = .failed }
+        }
+    }
+
+    /// Everything that should happen once the user is fully signed in
+    /// with a profile — shared by the launch path and by finishing
+    /// username setup. The username-setup path used to skip this, so a
+    /// brand-new user's device token wasn't registered (no pushes) and
+    /// the widget cache wasn't filled until their next app launch.
+    private func becomeReady(with profile: Profile) {
+        stage = .ready(profile)
+        // Best-effort — a widget lagging behind by one sync cycle is fine
+        // (the timeline provider's periodic reload policy is the real
+        // safety net); a failure here shouldn't block the home screen.
+        // `sync()` reloads widget timelines itself.
+        FriendInstantsSyncService.shared.syncInBackground()
+        // Retries registering a device token that arrived at launch,
+        // before sign-in completed — see AppDelegate/PendingDeviceToken.
+        if let token = PendingDeviceToken.current {
+            Task {
+                try? await DeviceTokenRepository.shared.register(
+                    token: token,
+                    environment: PendingDeviceToken.environment
+                )
+            }
         }
     }
 }

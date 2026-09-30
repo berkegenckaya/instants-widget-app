@@ -52,10 +52,14 @@ final class RecentPhotosProvider {
             let options = PHImageRequestOptions()
             options.deliveryMode = .highQualityFormat
             options.isNetworkAccessAllowed = true
+            // Only as large as an instant is ever uploaded (the short
+            // side must cover the square crop) — requesting
+            // PHImageManagerMaximumSize decoded a full 12-48MP original
+            // just to throw most of it away.
             imageManager.requestImage(
                 for: asset,
-                targetSize: PHImageManagerMaximumSize,
-                contentMode: .aspectFit,
+                targetSize: CGSize(width: InstantImageSpec.maxDimension, height: InstantImageSpec.maxDimension),
+                contentMode: .aspectFill,
                 options: options
             ) { image, _ in
                 continuation.resume(returning: image)

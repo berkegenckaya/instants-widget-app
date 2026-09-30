@@ -15,12 +15,12 @@ final class GroupsViewModel {
         isLoading = true
         defer { isLoading = false }
         do {
-            guard let me = AuthService.shared.currentUserID else { return }
+            guard AuthService.shared.currentUserID != nil else { return }
             async let fetchedGroups = GroupRepository.shared.fetchMyGroupsWithMembers()
-            async let fetchedFriendships = FriendshipRepository.shared.fetchFriends()
-            let (groupsResult, friendshipsResult) = try await (fetchedGroups, fetchedFriendships)
+            async let fetchedFriends = FriendshipRepository.shared.fetchFriendProfiles()
+            let (groupsResult, friendsResult) = try await (fetchedGroups, fetchedFriends)
             groups = groupsResult
-            friends = friendshipsResult.map { $0.otherProfile(currentUserID: me) }
+            friends = friendsResult
         } catch is CancellationError {
             // See FriendsFeedViewModel.load() — WidgetSetupView now runs
             // this alongside a sibling `.task`, and it's reachable from a
@@ -37,6 +37,9 @@ final class GroupsViewModel {
         do {
             _ = try await GroupRepository.shared.createGroup(name: trimmed)
             await load()
+            // The widget's group picker reads groups from the App Group
+            // cache — refresh it so a new group is choosable right away.
+            FriendInstantsSyncService.shared.syncInBackground()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -50,6 +53,7 @@ final class GroupsViewModel {
                 try await GroupRepository.shared.addMember(groupID: group.group.id, friendID: friend.id)
             }
             await load()
+            FriendInstantsSyncService.shared.syncInBackground()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -60,6 +64,7 @@ final class GroupsViewModel {
         do {
             try await GroupRepository.shared.deleteGroup(group.group.id)
             await load()
+            FriendInstantsSyncService.shared.syncInBackground()
         } catch {
             errorMessage = error.localizedDescription
         }

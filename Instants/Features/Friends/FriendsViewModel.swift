@@ -9,6 +9,13 @@ final class FriendsViewModel {
     private(set) var incomingRequests: [FriendshipWithProfiles] = []
     private(set) var searchResults: [Profile] = []
     private(set) var pendingOutgoingIDs: Set<UUID> = []
+    /// People who sent *you* a pending request — search shows "Accept"
+    /// for them instead of "Add" (which used to create a second,
+    /// reverse-direction friendship row).
+    var incomingRequesterIDs: Set<UUID> {
+        guard let myID else { return [] }
+        return Set(incomingRequests.map { $0.otherProfile(currentUserID: myID).id })
+    }
     private(set) var friendIDs: Set<UUID> = []
     private var blockedIDs: Set<UUID> = []
 
@@ -32,10 +39,17 @@ final class FriendsViewModel {
             async let outgoing = FriendshipRepository.shared.fetchOutgoingPendingAddresseeIDs()
 
             let (friendRowsResult, incomingResult, outgoingResult) = try await (friendRows, incoming, outgoing)
-            friends = friendRowsResult.map { $0.otherProfile(currentUserID: myID) }
+            // Deduplicated by friend id: two accepted rows for the same
+            // pair (possible before migration 00018) used to list the
+            // friend twice and crash `Dictionary(uniqueKeysWithValues:)`.
+            var seen = Set<UUID>()
+            friends = friendRowsResult
+                .map { $0.otherProfile(currentUserID: myID) }
+                .filter { seen.insert($0.id).inserted }
             friendIDs = Set(friends.map(\.id))
             friendshipIDsByFriendID = Dictionary(
-                uniqueKeysWithValues: friendRowsResult.map { ($0.otherProfile(currentUserID: myID).id, $0.id) }
+                friendRowsResult.map { ($0.otherProfile(currentUserID: myID).id, $0.id) },
+                uniquingKeysWith: { first, _ in first }
             )
             incomingRequests = incomingResult
             pendingOutgoingIDs = outgoingResult
@@ -69,8 +83,14 @@ final class FriendsViewModel {
 
     func sendRequest(to profile: Profile) async {
         do {
-            try await FriendshipRepository.shared.sendRequest(to: profile.id)
-            pendingOutgoingIDs.insert(profile.id)
+            let becameFriends = try await FriendshipRepository.shared.sendRequest(to: profile.id)
+            if becameFriends {
+                // They had already requested you — accepted instead.
+                await loadAll()
+                FriendInstantsSyncService.shared.syncInBackground()
+            } else {
+                pendingOutgoingIDs.insert(profile.id)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -88,6 +108,9 @@ final class FriendsViewModel {
             friends.removeAll { $0.id == friend.id }
             friendIDs.remove(friend.id)
             friendshipIDsByFriendID.removeValue(forKey: friend.id)
+            // Their photo shouldn't stay on the widget/feed until some
+            // unrelated sync happens to run.
+            FriendInstantsSyncService.shared.syncInBackground()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -101,9 +124,10 @@ final class FriendsViewModel {
             incomingRequests.removeAll { $0.id == request.id }
             if accept {
                 let friend = request.otherProfile(currentUserID: myID)
-                friends.append(friend)
+                if !friendIDs.contains(friend.id) { friends.append(friend) }
                 friendIDs.insert(friend.id)
                 friendshipIDsByFriendID[friend.id] = request.id
+                FriendInstantsSyncService.shared.syncInBackground()
             }
         } catch {
             errorMessage = error.localizedDescription

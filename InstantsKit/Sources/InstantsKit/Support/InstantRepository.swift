@@ -49,22 +49,39 @@ public final class InstantRepository: Sendable {
             options: FileOptions(contentType: "image/jpeg")
         )
 
-        let trimmedCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let inserted: Instant = try await client
-            .from("instants")
-            .insert(NewInstantPayload(
-                user_id: me,
-                storage_path: path,
-                caption: (trimmedCaption?.isEmpty ?? true) ? nil : trimmedCaption
-            ))
-            .select()
-            .single()
-            .execute()
-            .value
+        // The three writes (upload, row, shares) aren't one transaction,
+        // so a failure part-way undoes the earlier steps. Before, a failed
+        // share insert left an instant nobody could see; the user retried
+        // and ended up with a duplicate post (and a failed row insert left
+        // an orphaned file in Storage).
+        let trimmedCaption = caption.map { Instant.clampedCaption($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let inserted: Instant
+        do {
+            inserted = try await client
+                .from("instants")
+                .insert(NewInstantPayload(
+                    user_id: me,
+                    storage_path: path,
+                    caption: (trimmedCaption?.isEmpty ?? true) ? nil : trimmedCaption
+                ))
+                .select()
+                .single()
+                .execute()
+                .value
+        } catch {
+            _ = try? await client.storage.from(Self.bucket).remove(paths: [path])
+            throw error
+        }
 
         if !groupIDs.isEmpty {
             let shares = groupIDs.map { NewSharePayload(instant_id: inserted.id, group_id: $0) }
-            _ = try await client.from("instant_shares").insert(shares).execute()
+            do {
+                _ = try await client.from("instant_shares").insert(shares).execute()
+            } catch {
+                _ = try? await client.from("instants").delete().eq("id", value: inserted.id).execute()
+                _ = try? await client.storage.from(Self.bucket).remove(paths: [path])
+                throw error
+            }
         }
 
         // See InstantsChangeSignal — lets already-visited tabs (Profile,
@@ -76,7 +93,7 @@ public final class InstantRepository: Sendable {
         // InstantExpiryReminderScheduler's doc comment. A second post
         // within the visibility window naturally replaces this.
         await InstantExpiryReminderScheduler.requestAuthorizationIfNeeded()
-        await InstantExpiryReminderScheduler.reschedule(postedAt: inserted.createdAt)
+        await InstantExpiryReminderScheduler.reschedule(postedAt: inserted.createdAt, instantID: inserted.id)
 
         return inserted
     }
@@ -102,6 +119,7 @@ public final class InstantRepository: Sendable {
     public func deleteInstant(_ instant: Instant) async throws {
         _ = try await client.from("instants").delete().eq("id", value: instant.id).execute()
         _ = try? await client.storage.from(Self.bucket).remove(paths: [instant.storagePath])
+        InstantExpiryReminderScheduler.cancel(ifFor: instant.id)
         await InstantsChangeSignal.shared.bump()
     }
 

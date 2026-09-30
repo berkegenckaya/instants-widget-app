@@ -1,5 +1,6 @@
 import Foundation
 import Supabase
+import UserNotifications
 
 /// Sign-out and account deletion (App Review Guideline 5.1.1(v)).
 public final class AccountRepository: Sendable {
@@ -16,9 +17,22 @@ public final class AccountRepository: Sendable {
     public static func clearLocalCaches() {
         AppGroupStore.clearAll()
         ImageCache.removeAll()
+        // Streak/expiry reminders are about the account that scheduled
+        // them — they used to keep firing after sign-out.
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+        InstantExpiryReminderScheduler.cancelAll()
     }
 
-    public func signOut() async throws {
+    /// `deviceToken`: this phone's APNs token, unregistered from the
+    /// account *before* the session ends (RLS needs the session to delete
+    /// the row). Best-effort — a failure there shouldn't block signing out,
+    /// and `register_device_token` also detaches it on the next sign-in.
+    public func signOut(deviceToken: String?) async throws {
+        if let deviceToken {
+            try? await DeviceTokenRepository.shared.unregister(token: deviceToken)
+        }
         Self.clearLocalCaches()
         try await AuthService.shared.signOut()
     }
