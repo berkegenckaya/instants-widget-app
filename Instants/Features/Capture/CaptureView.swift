@@ -78,6 +78,7 @@ struct CaptureView: View {
             }
         }
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { InboxButton() }
             ToolbarItem(placement: .topBarTrailing) { ProfileCornerButton() }
         }
         // No more hiding the nav bar/tab bar during review, and no

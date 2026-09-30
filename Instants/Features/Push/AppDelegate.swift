@@ -63,6 +63,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                 if let type = userInfo["type"] as? String, type == "friend_request" || type == "friend_accepted" {
                     await FriendshipChangeSignal.shared.bump()
                 }
+                // Every push has a matching inbox row (migration 00021).
+                await InboxBadge.shared.refresh()
                 completionHandler(.newData)
             } catch {
                 completionHandler(.failed)
@@ -103,10 +105,12 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
                     AppTabRouter.shared.pendingSocialSubTab = .friends
                     AppTabRouter.shared.selection = .social
                 }
-            case "reaction", "streak_risk", "streak_broken", "streak_milestone":
-                // All four are surfaced on Calendar: reactions/seen-by
-                // live in its Activity segment, streak badges in its
-                // Calendar segment.
+            case "reaction", "reply":
+                // Both are listed in the inbox, which opens the instant's
+                // activity (seen by, reactions, replies) from there.
+                Task { @MainActor in AppTabRouter.shared.showInbox = true }
+            case "streak_risk", "streak_broken", "streak_milestone":
+                // Streak badges live on the Calendar tab.
                 Task { @MainActor in AppTabRouter.shared.selection = .calendar }
             default:
                 break
@@ -129,6 +133,9 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        // Alert-only pushes (reaction, reply, friend request) don't reach
+        // `didReceiveRemoteNotification`, so update the bell here too.
+        Task { @MainActor in await InboxBadge.shared.refresh() }
         completionHandler([.banner, .sound])
     }
 }

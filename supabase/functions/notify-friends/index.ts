@@ -22,6 +22,13 @@
 //      someone reacted (INSERT-only, see 00014's comment).
 //   5. A daily cron scan (`group_streak_risk`) — notifies a whole group
 //      that its streak is at risk because someone hasn't posted yet today.
+//   7. (2026-09-30) Statement-level INSERT on `instant_shares` — replaces
+//      #1 as the "new instant" trigger (see migration 00021): record is
+//      `{ instant_id, group_ids }`, and only members of those groups are
+//      notified. #1 used to reach every accepted friend, caption included,
+//      regardless of which groups the instant was shared to.
+//   8. (2026-09-30) INSERT on `instant_replies` — tells the poster someone
+//      replied, with the reply text.
 //   6. `evaluate_group_streaks()`'s daily cron detecting a streak that
 //      broke (`group_streak_broken`) or crossed a milestone
 //      (`group_streak_milestone`) — notifies the whole group either way.
@@ -70,7 +77,15 @@ Deno.serve(async (req) => {
 
   const jwt = await buildApnsJwt({ keyId, teamId, authKeyPem });
 
+  if (table === "instant_shares") {
+    return await handleNewInstantShares({ supabase, jwt, instantId: record.instant_id, groupIds: record.group_ids ?? [] });
+  }
+  if (table === "instant_replies") {
+    return await handleReply({ supabase, jwt, reply: record });
+  }
   if (table === "instants") {
+    // Pre-00021 trigger. Kept only so a database that hasn't applied
+    // 00021 yet still gets pushes; 00021 drops that trigger.
     return await handleNewInstant({ supabase, jwt, instant: record });
   }
   if (table === "friendships") {
@@ -136,6 +151,83 @@ async function handleNewInstant(args: { supabase: ReturnType<typeof createClient
     (tokens ?? []).map((t) =>
       sendPush({ token: t.token, environment: t.environment, jwt, alert, contentAvailable: true, data })
     )
+  );
+  const sent = results.filter((r) => r.status === "fulfilled").length;
+  return json({ status: "ok", sent, attempted: results.length }, 200);
+}
+
+/// "<name> posted an Instant", sent only to members of the groups the
+/// instant was shared to (never the poster). Same combined alert +
+/// content-available push as `handleNewInstant`, so widgets refresh too.
+async function handleNewInstantShares(args: { supabase: ReturnType<typeof createClient>; jwt: string; instantId: string; groupIds: string[] }): Promise<Response> {
+  const { supabase, jwt, instantId, groupIds } = args;
+  if (!instantId || groupIds.length === 0) {
+    return json({ status: "ignored", message: "No instant_id/group_ids" }, 200);
+  }
+
+  const [{ data: instant, error: instantError }, { data: members, error: membersError }] = await Promise.all([
+    supabase.from("instants").select("id, user_id, caption").eq("id", instantId).maybeSingle(),
+    supabase.from("group_members").select("friend_id").in("group_id", groupIds),
+  ]);
+  if (instantError) return json({ status: "error", message: instantError.message }, 500);
+  if (membersError) return json({ status: "error", message: membersError.message }, 500);
+  if (!instant) return json({ status: "ignored", message: "Instant not found (deleted?)" }, 200);
+
+  const recipientIds = [...new Set((members ?? []).map((m) => m.friend_id))].filter((id) => id !== instant.user_id);
+  if (recipientIds.length === 0) {
+    return json({ status: "ok", sent: 0, reason: "no one in the shared groups" }, 200);
+  }
+
+  const [{ data: tokens, error: tokensError }, posterName] = await Promise.all([
+    supabase.from("device_tokens").select("token, environment").in("user_id", recipientIds),
+    fetchProfileName(supabase, instant.user_id),
+  ]);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
+
+  const alert = {
+    title: `${posterName} posted an Instant`,
+    body: typeof instant.caption === "string" && instant.caption.length > 0 ? instant.caption : "Tap to see it",
+  };
+  const data = { type: "new_instant", posterId: instant.user_id, instantId };
+
+  const results = await Promise.allSettled(
+    (tokens ?? []).map((t) =>
+      sendPush({ token: t.token, environment: t.environment, jwt, alert, contentAvailable: true, data })
+    )
+  );
+  const sent = results.filter((r) => r.status === "fulfilled").length;
+  return json({ status: "ok", sent, attempted: results.length }, 200);
+}
+
+/// "<name> replied: <text>" to the instant's poster.
+async function handleReply(args: { supabase: ReturnType<typeof createClient>; jwt: string; reply: any }): Promise<Response> {
+  const { supabase, jwt, reply } = args;
+  const instantId: string | undefined = reply.instant_id;
+  const senderId: string | undefined = reply.sender_id;
+  if (!instantId || !senderId) {
+    return json({ status: "ignored", message: "Reply row missing instant_id/sender_id" }, 200);
+  }
+
+  const { data: instant, error: instantError } = await supabase
+    .from("instants").select("user_id").eq("id", instantId).maybeSingle();
+  if (instantError) return json({ status: "error", message: instantError.message }, 500);
+  const posterId: string | undefined = instant?.user_id;
+  if (!posterId || posterId === senderId) {
+    return json({ status: "ok", sent: 0, reason: "no poster or self-reply" }, 200);
+  }
+
+  const [{ data: tokens, error: tokensError }, senderName] = await Promise.all([
+    supabase.from("device_tokens").select("token, environment").eq("user_id", posterId),
+    fetchProfileName(supabase, senderId),
+  ]);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
+
+  const text = [reply.emoji, reply.body].filter((part) => typeof part === "string" && part.length > 0).join(" ");
+  const alert = { title: `${senderName} replied`, body: text || "Tap to read it" };
+  const data = { type: "reply", instantId, senderId };
+
+  const results = await Promise.allSettled(
+    (tokens ?? []).map((t) => sendPush({ token: t.token, environment: t.environment, jwt, alert, data }))
   );
   const sent = results.filter((r) => r.status === "fulfilled").length;
   return json({ status: "ok", sent, attempted: results.length }, 200);

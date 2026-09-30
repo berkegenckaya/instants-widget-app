@@ -132,6 +132,19 @@ public final class InstantRepository: Sendable {
             .value
     }
 
+    /// One instant by id (RLS decides whether it's visible) — the inbox
+    /// uses it to open the activity sheet for a reaction/reply.
+    public func fetchInstant(id: UUID) async throws -> Instant? {
+        let rows: [Instant] = try await client
+            .from("instants")
+            .select()
+            .eq("id", value: id)
+            .limit(1)
+            .execute()
+            .value
+        return rows.first
+    }
+
     /// The signed-in user's own instants, newest first — the Profile
     /// screen's history list.
     public func fetchMyInstants() async throws -> [Instant] {

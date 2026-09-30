@@ -42,5 +42,10 @@ final class AppTabRouter {
     /// internal sub-segment, then clears it back to `nil`.
     var pendingSocialSubTab: SocialSubTab?
 
+    /// Presents the notification inbox (bell button, or a tapped
+    /// reaction/reply push). Owned here, not by each tab, so there's one
+    /// inbox sheet for the whole app.
+    var showInbox = false
+
     private init() {}
 }

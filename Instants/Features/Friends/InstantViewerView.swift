@@ -14,6 +14,10 @@ struct InstantViewerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selection: Int
     @State private var myReaction: String?
+    @State private var replyText = ""
+    @State private var isSendingReply = false
+    @State private var replyNotice: String?
+    @FocusState private var replyFocused: Bool
 
     init(items: [FriendInstant], startIndex: Int, onBlocked: @escaping () -> Void = {}) {
         self.items = items
@@ -36,11 +40,15 @@ struct InstantViewerView: View {
         .background(Theme.carbon)
         .ignoresSafeArea()
         .overlay(alignment: .top) { topBar }
-        .overlay(alignment: .bottom) { bottomBar }
+        // An inset (not an overlay) so the reply field rides above the
+        // keyboard; the photo underneath still ignores the safe area.
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
         .task(id: selection) {
             // Clear first: the previous friend's reaction used to stay
             // highlighted on the new page until this fetch returned.
             myReaction = nil
+            replyText = ""
+            replyNotice = nil
             guard let instant = current.instant else { return }
             await InstantViewRepository.shared.recordView(of: instant.id)
             myReaction = try? await ReactionRepository.shared.myReaction(to: instant.id)
@@ -115,13 +123,85 @@ struct InstantViewerView: View {
                     .buttonStyle(.plain)
                 }
             }
+
+            replyBar
         }
         .padding(.horizontal, 20)
         .padding(.top, 24)
         .padding(.bottom, 16)
         .background(
             LinearGradient(colors: [.black.opacity(0), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .bottom)
         )
+    }
+
+    /// A private reply to the poster (migration 00021) — only they see it.
+    /// The reaction you've picked, if any, is sent along with the text.
+    private var replyBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                TextField(
+                    "",
+                    text: $replyText,
+                    prompt: Text("Reply to \(current.friend.username)…").foregroundStyle(Theme.fog),
+                    axis: .vertical
+                )
+                .lineLimit(1...3)
+                .foregroundStyle(Theme.bone)
+                .focused($replyFocused)
+                .submitLabel(.send)
+                .onSubmit { Task { await sendReply() } }
+                .onChange(of: replyText) { _, newValue in
+                    let clamped = ReplyRepository.clamped(newValue)
+                    if clamped != newValue { replyText = clamped }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Theme.slate.opacity(0.9), in: RoundedRectangle(cornerRadius: 20))
+
+                Button {
+                    Task { await sendReply() }
+                } label: {
+                    Group {
+                        if isSendingReply {
+                            ProgressView().tint(Theme.carbon)
+                        } else {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 16, weight: .bold))
+                        }
+                    }
+                    .foregroundStyle(Theme.carbon)
+                    .frame(width: 40, height: 40)
+                    .background(Theme.bone, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isSendingReply || replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .opacity(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.4 : 1)
+                .accessibilityLabel("Send reply")
+            }
+            if let replyNotice {
+                Text(replyNotice)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.fog)
+            }
+        }
+    }
+
+    private func sendReply() async {
+        guard let instant = current.instant, !isSendingReply else { return }
+        let text = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        isSendingReply = true
+        defer { isSendingReply = false }
+        do {
+            try await ReplyRepository.shared.send(to: instant.id, body: text, emoji: myReaction)
+            replyText = ""
+            replyFocused = false
+            replyNotice = "Sent — only \(current.friend.username) can see it."
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            replyNotice = "Couldn't send. Try again."
+        }
     }
 
     private func toggle(_ emoji: String) {

@@ -2600,3 +2600,80 @@ Playing were explicitly left out.
 **Verified:** builds clean (app + widget). **Not device-verified.**
 Gesture feel, keyboard behavior with the on-photo text field, and the
 sheet layout all need a real-device pass. **To deploy:** apply `00020`.
+
+### 2026-09-30 — Private replies, notification inbox, and an audience-leak fix in the new-instant push
+
+The user asked for two things: text replies alongside reactions, and an
+in-app place to see notifications and track what's been read. They were
+built together because replies feed straight into the inbox.
+
+**PRIVACY FIX, found while wiring this up.** The "X posted an Instant"
+push fired on `instants` INSERT and went to **every accepted friend**,
+with the caption in the banner, even when the instant was shared to a
+single custom group. It couldn't have done better: at that moment the
+`instant_shares` rows don't exist yet.
+
+Migration `00021` drops that trigger and replaces it with a
+*statement-level* trigger on `instant_shares`
+(`InstantRepository.postInstant` inserts all of a post's shares in one
+statement). The trigger sends `{ instant_id, group_ids }`, and
+`notify-friends`' new `handleNewInstantShares` notifies only members of
+those groups. The old `instants` handler is kept only for a database
+that hasn't applied 00021 yet.
+
+**Replies (`instant_replies`):**
+- Up to 200 characters, plus an optional emoji. In the feed viewer, the
+  reaction you've selected is sent along with the text.
+- **Private:** only the sender and the poster can read a reply.
+  Public comments would leak across audiences, because one instant can
+  be shared to several groups whose members don't know each other.
+- Insert is allowed only on an instant the sender can see via RLS, and
+  never on their own.
+- The viewer has a reply field (`safeAreaInset`, so it rides above the
+  keyboard).
+- The poster sees replies at the top of `InstantActivitySheet`. Each
+  reply has Report/Block (App Review Guideline 1.2).
+- The poster also gets a push (`handleReply`).
+
+**Inbox (`notifications`):**
+- Rows are written by security-definer triggers, the same events that
+  send pushes: new instant (only to the shared groups' members), friend
+  request, friend accepted, first reaction, and reply. Clients can't
+  insert rows.
+- The recipient can read and delete their rows, and can update only
+  `read_at` (column grant).
+- Deleting an instant cascades away its notifications (so Undo cleans
+  up). A declined request's notification is removed. Accepting a
+  request marks it read.
+- `InboxView` opens from a bell (`InboxButton`, with an unread badge) on
+  every tab. The sheet is owned by `MainTabView` through
+  `AppTabRouter.showInbox`.
+- Opening the inbox marks everything read; rows that were unread stay
+  highlighted for that visit.
+- Tapping a row goes to the same place the push would. Reactions and
+  replies open the instant's activity sheet.
+- The badge refreshes on launch, when the app returns to the
+  foreground, when a push arrives (including foreground alert pushes,
+  via `willPresent`), and when the inbox closes.
+- Reaction and reply push taps now open the inbox. Streak pushes still
+  go to Calendar.
+
+**Not in the inbox (yet):** streak risk/broken/milestone. Those are
+cron-driven, group-wide events; adding them means changing the 00015,
+00016 and 00017 functions.
+
+**To deploy, in order:**
+1. Apply `00021`.
+2. Redeploy `notify-friends` (`supabase functions deploy notify-friends
+   --no-verify-jwt`). Without the redeploy, new-instant pushes stop
+   entirely, because the old function ignores `instant_shares`.
+
+Without 00021 the inbox shows a load error and replies fail to send.
+
+**Verified:**
+- App and widget build with no warnings.
+- `deno fmt`/`deno lint` parse the function (lint reports only the file's
+  existing `any` style).
+- The SQL was **not executed** (no local Postgres); it was reviewed by
+  hand.
+- **Not device-verified.**

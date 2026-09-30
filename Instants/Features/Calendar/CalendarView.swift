@@ -61,6 +61,7 @@ struct CalendarView: View {
         .background(Theme.carbon)
         .navigationTitle("Calendar")
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { InboxButton() }
             ToolbarItem(placement: .topBarTrailing) { ProfileCornerButton() }
         }
         // The "someone's streak just went up" celebration — see

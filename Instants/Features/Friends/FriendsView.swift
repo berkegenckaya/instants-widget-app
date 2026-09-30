@@ -63,6 +63,7 @@ struct FriendsView: View {
         .toolbar {
             // Now on every tab's toolbar, not just this one — see
             // `ProfileCornerButton`'s doc comment.
+            ToolbarItem(placement: .topBarTrailing) { InboxButton() }
             ToolbarItem(placement: .topBarTrailing) { ProfileCornerButton() }
         }
         .task { await viewModel.loadAll() }

@@ -8,6 +8,7 @@ import InstantsKit
 /// 2026-09-27/28 changelog entries).
 struct MainTabView: View {
     @Bindable private var router = AppTabRouter.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $router.selection) {
@@ -31,6 +32,16 @@ struct MainTabView: View {
         }
         .environment(router)
         .tint(Theme.bone)
+        .sheet(isPresented: $router.showInbox, onDismiss: {
+            Task { await InboxBadge.shared.refresh() }
+        }) {
+            InboxView()
+                .environment(router)
+        }
+        .task { await InboxBadge.shared.refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await InboxBadge.shared.refresh() } }
+        }
         .onAppear {
             // Tab bar chrome doesn't pick up Theme automatically the way
             // SwiftUI views do — set it once so it matches the rest of
