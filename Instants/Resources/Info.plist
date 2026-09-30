@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Instants</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -14,48 +16,8 @@
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
-	<key>CFBundleDisplayName</key>
-	<string>Instants</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
-	<key>CFBundleVersion</key>
-	<string>2</string>
-	<!-- UIColorName is the modern (no storyboard) launch-screen
-	     mechanism — matches Theme.carbon exactly (duplicated into
-	     Assets.xcassets as LaunchBackground since a system launch
-	     screen can't reference the code-defined Theme enum). Without
-	     this, iOS shows its default plain white launch screen for a
-	     beat before the app's fixed-dark theme takes over. -->
-	<key>UILaunchScreen</key>
-	<dict>
-		<key>UIColorName</key>
-		<string>LaunchBackground</string>
-	</dict>
-	<key>UISupportedInterfaceOrientations</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-	</array>
-	<key>NSCameraUsageDescription</key>
-	<string>Instants uses your camera to capture the photo your friends see on their widget.</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Instants uses your location only when you add a Location caption, to show the name of the place you're at. Only the place name is shared, never your exact position.</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Instants can save a copy of your captured photo to your library.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Instants shows a few of your recent photos so you can quickly pick one to send instead of always using the camera.</string>
-	<!-- Lets a silent push wake the app in the background to refresh the
-	     App Group cache before the widget reloads. This declaration alone
-	     needs no paid account; actually receiving a push does (the
-	     aps-environment entitlement) — see CLAUDE.md "Apple Developer
-	     Account Timing". -->
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>remote-notification</string>
-	</array>
-	<!-- The widget's tap-to-open-app fallback (WidgetDeepLink.capture,
-	     see InstantWidgetView) opens this scheme when there's no other
-	     member with a photo to advance to instead — parsed by
-	     InstantsApp.swift's .onOpenURL. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -67,18 +29,34 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Injected from Config/Secrets.xcconfig at build time. -->
-	<key>SUPABASE_URL</key>
-	<string>$(SUPABASE_URL)</string>
-	<key>SUPABASE_ANON_KEY</key>
-	<string>$(SUPABASE_ANON_KEY)</string>
-	<!-- The app only uses standard HTTPS/TLS (Supabase's REST/Storage/Auth
-	     APIs, Apple's own APNs) — no proprietary encryption — which
-	     qualifies for Apple's export-compliance exemption. Declaring that
-	     here skips the "Does your app use encryption?" prompt on every
-	     single App Store Connect upload, which otherwise blocks each
-	     TestFlight build until answered manually. -->
+	<key>CFBundleVersion</key>
+	<string>3</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>Instants uses your camera to capture the photo your friends see on their widget.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Instants uses your location only when you add a Location caption, to show the name of the place you're at. Only the place name is shared, never your exact position.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Instants can save a copy of your captured photo to your library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Instants shows a few of your recent photos so you can quickly pick one to send instead of always using the camera.</string>
+	<key>SUPABASE_ANON_KEY</key>
+	<string>$(SUPABASE_ANON_KEY)</string>
+	<key>SUPABASE_URL</key>
+	<string>$(SUPABASE_URL)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
 </dict>
 </plist>
