@@ -94,11 +94,8 @@ struct InstantViewerView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 14) {
-            if let caption = current.instant?.caption, !caption.isEmpty {
-                Text(caption)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Theme.bone)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if let captionStyle = current.instant?.captionStyle {
+                CaptionPill(style: captionStyle)
             }
 
             HStack(spacing: 10) {

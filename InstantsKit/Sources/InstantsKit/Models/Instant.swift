@@ -38,6 +38,12 @@ public struct Instant: Codable, Identifiable, Hashable, Sendable {
     /// no overlay is drawn at all.
     public var caption: String?
     public var createdAt: Date
+    /// How the caption is drawn (see `CaptionStyle`, migration `00020`).
+    /// Stored raw so an unknown future value from a newer app version
+    /// decodes fine and simply falls back to the plain style.
+    public var captionKind: String?
+    public var captionColor: String?
+    public var captionRating: Int?
 
     public enum CodingKeys: String, CodingKey {
         case id
@@ -45,14 +51,35 @@ public struct Instant: Codable, Identifiable, Hashable, Sendable {
         case storagePath = "storage_path"
         case caption
         case createdAt = "created_at"
+        case captionKind = "caption_kind"
+        case captionColor = "caption_color"
+        case captionRating = "caption_rating"
     }
 
-    public init(id: UUID, userID: UUID, storagePath: String, caption: String? = nil, createdAt: Date = .now) {
+    public init(
+        id: UUID,
+        userID: UUID,
+        storagePath: String,
+        caption: String? = nil,
+        createdAt: Date = .now,
+        captionKind: String? = nil,
+        captionColor: String? = nil,
+        captionRating: Int? = nil
+    ) {
         self.id = id
         self.userID = userID
         self.storagePath = storagePath
         self.caption = caption
         self.createdAt = createdAt
+        self.captionKind = captionKind
+        self.captionColor = captionColor
+        self.captionRating = captionRating
+    }
+
+    /// The caption as a drawable style, or nil when there's nothing to
+    /// show (no text and not a rating-only review).
+    public var captionStyle: CaptionStyle? {
+        CaptionStyle(kindRaw: captionKind, colorRaw: captionColor, rating: captionRating, text: caption)
     }
 }
 

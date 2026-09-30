@@ -14,6 +14,13 @@ public final class InstantRepository: Sendable {
         let user_id: UUID
         let storage_path: String
         let caption: String?
+        /// Nil for all three when posting without styling (or retrying
+        /// against a database that doesn't have migration 00020 yet) —
+        /// omitted from the JSON entirely then (synthesized `Encodable`
+        /// skips nil), so the request is valid on either schema.
+        var caption_kind: String?
+        var caption_color: String?
+        var caption_rating: Int?
     }
 
     private struct NewSharePayload: Encodable {
@@ -31,7 +38,12 @@ public final class InstantRepository: Sendable {
     /// discarded. The widget/friend view still only ever shows the
     /// *latest visible* one per person — see `FriendInstantsSyncService`.
     @discardableResult
-    public func postInstant(imageData: Data, caption: String?, groupIDs: [UUID]) async throws -> Instant {
+    public func postInstant(
+        imageData: Data,
+        caption: String?,
+        captionStyle: CaptionStyle? = nil,
+        groupIDs: [UUID]
+    ) async throws -> Instant {
         guard let me = AuthService.shared.currentUserID else {
             throw ProfileRepositoryError.notSignedIn
         }
@@ -55,19 +67,31 @@ public final class InstantRepository: Sendable {
         // and ended up with a duplicate post (and a failed row insert left
         // an orphaned file in Storage).
         let trimmedCaption = caption.map { Instant.clampedCaption($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        var payload = NewInstantPayload(
+            user_id: me,
+            storage_path: path,
+            caption: (trimmedCaption?.isEmpty ?? true) ? nil : trimmedCaption
+        )
+        if let captionStyle {
+            payload.caption_kind = captionStyle.kind.rawValue
+            payload.caption_color = captionStyle.kind == .text ? captionStyle.color.rawValue : nil
+            payload.caption_rating = captionStyle.kind == .review ? captionStyle.rating : nil
+        }
         let inserted: Instant
         do {
-            inserted = try await client
-                .from("instants")
-                .insert(NewInstantPayload(
-                    user_id: me,
-                    storage_path: path,
-                    caption: (trimmedCaption?.isEmpty ?? true) ? nil : trimmedCaption
-                ))
-                .select()
-                .single()
-                .execute()
-                .value
+            inserted = try await insertInstant(payload)
+        } catch let error as PostgrestError where error.code == "PGRST204" && captionStyle != nil {
+            // "Column not found": migration 00020 isn't applied yet. Post
+            // with the caption as plain text rather than failing.
+            payload.caption_kind = nil
+            payload.caption_color = nil
+            payload.caption_rating = nil
+            do {
+                inserted = try await insertInstant(payload)
+            } catch {
+                _ = try? await client.storage.from(Self.bucket).remove(paths: [path])
+                throw error
+            }
         } catch {
             _ = try? await client.storage.from(Self.bucket).remove(paths: [path])
             throw error
@@ -96,6 +120,16 @@ public final class InstantRepository: Sendable {
         await InstantExpiryReminderScheduler.reschedule(postedAt: inserted.createdAt, instantID: inserted.id)
 
         return inserted
+    }
+
+    private func insertInstant(_ payload: NewInstantPayload) async throws -> Instant {
+        try await client
+            .from("instants")
+            .insert(payload)
+            .select()
+            .single()
+            .execute()
+            .value
     }
 
     /// The signed-in user's own instants, newest first — the Profile

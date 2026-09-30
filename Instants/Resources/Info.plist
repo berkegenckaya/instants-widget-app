@@ -37,6 +37,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Instants uses your camera to capture the photo your friends see on their widget.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Instants uses your location only when you add a Location caption, to show the name of the place you're at. Only the place name is shared, never your exact position.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Instants can save a copy of your captured photo to your library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

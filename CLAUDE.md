@@ -242,7 +242,16 @@ When Phase 4 (Capture) is built, implement this as:
   emoji entry step as a live capture — see below).
 - Lives in `Instants/Features/Capture/` alongside the live camera view.
 
-**Captions/emoji on an instant:** `instants.caption` (added in
+**Captions are Locket-style styled pills (2026-09-30), superseding the
+paragraph below.** `caption_kind`/`caption_color`/`caption_rating`
+(migration `00020`) say how to draw the one caption; `CaptionPill` in
+InstantsKit draws it the same way on the widget, the feed viewer, the
+Calendar and the capture review. Pill colors (swatches, streak yellow,
+zodiac/party gradients, OOTD white, Miss-you red) are the user's
+*content* sitting on the photo, not app chrome — a deliberate, confirmed
+exception to "Theme.flash is the one accent".
+
+**Captions/emoji on an instant (original, pre-2026-09-30):** `instants.caption` (added in
 `supabase/migrations/00002_instant_caption.sql`, ≤60 chars, optional).
 Rendered only as a bottom gradient overlay directly on the photo (see
 `InstantWidgetView`) — never as a separate text element/card, and never
@@ -2521,3 +2530,73 @@ fixed on the server once `00018` is in.
   and Docker isn't running. It was reviewed by hand.
 
 **Not device-verified yet.**
+
+### 2026-09-30 — Locket-style Captions sheet + Instagram-style emoji stickers
+
+The user asked for Locket's "Captions" sheet (reference screenshot) and
+said the emoji stickers felt clumsy to place and needed rotating. They
+chose the scope: the easy caption styles plus Location. Weather and Now
+Playing were explicitly left out.
+
+**Captions are structured now, not baked into the photo.**
+- Migration `00020` adds `caption_kind`, `caption_color` and
+  `caption_rating`.
+- The readable text still lives in `caption`, so older builds keep
+  showing something sensible.
+- `CaptionStyle` (model) and `CaptionPill` (view) live in InstantsKit,
+  so the widget draws captions natively and they stay crisp at any size.
+- The previous "time/streak/fun preset" stickers became caption kinds.
+
+**Caption kinds:**
+- Text, with 5 color swatches
+- Review (tappable 1–5 stars)
+- Location
+- Time
+- Streak
+- Zodiac season
+- Decorative presets: Party Time!, OOTD, Miss you
+
+**Review screen changes (`CaptureView`):**
+- The caption pill sits on the photo and *is* the text field for Text
+  and Review captions. With no caption, a faint "Add a message" pill
+  starts one.
+- The separate caption `TextField` below the photo is gone.
+- `CaptionSheet` uses `FlowLayout` to wrap chips, like Locket.
+- Picking a chip replaces the one caption. Switching between Text,
+  Review and colors keeps what was typed.
+- If migration `00020` isn't applied yet, `postInstant` retries on
+  `PGRST204` without the new columns, and the caption posts as plain
+  text.
+
+**Location:**
+- `LocationCaptionProvider` asks for when-in-use permission only when
+  the Location chip is tapped, takes one ~100m fix, and reverse-geocodes
+  it to "neighbourhood, city".
+- **Only the place name is posted, never coordinates.**
+- Added `NSLocationWhenInUseUsageDescription` to Info.plist, and
+  `CoarseLocation` (linked to the user, app functionality) to the privacy
+  manifest. **The App Store Connect privacy label must declare it too.**
+
+**Emoji stickers (`EmojiStickers.swift`) — emoji only now:**
+- Drag, pinch to resize (0.4–4×) and two-finger rotate, all at once.
+- A 24pt transparent hit padding around each emoji. Previously the hit
+  area was the bare glyph and a single tap deleted the sticker.
+- A sticker comes to the front when touched.
+- Center-line snapping with a haptic tick, and guide lines while
+  dragging.
+- Drag onto the ✕ to delete. Tap-to-delete was removed because it caused
+  accidental deletes.
+- Real bug fixed along the way: the preview used 52pt text while the
+  compositor drew at 13% of the image width, so sent stickers came out a
+  different size. Both now use `PlacedSticker.baseSizeFraction`.
+  `StickerCompositor` applies the same scale and rotation.
+
+**Where captions render:**
+- Small and medium widget: pill above the name.
+- Lock-screen rectangular: plain text, stars spelled out as ★.
+- Feed viewer.
+- Calendar current card and day detail: pill overlaid on the photo.
+
+**Verified:** builds clean (app + widget). **Not device-verified.**
+Gesture feel, keyboard behavior with the on-photo text field, and the
+sheet layout all need a real-device pass. **To deploy:** apply `00020`.

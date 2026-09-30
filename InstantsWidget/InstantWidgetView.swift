@@ -113,17 +113,17 @@ struct InstantWidgetView: View {
             // tells you whose photo you're looking at. Caption/emoji,
             // if the friend added one, sits underneath it in the same
             // gradient block.
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 6) {
+                // The caption as its styled pill (see `CaptionPill`) —
+                // drawn here, not baked into the photo, so it stays crisp.
+                if let captionStyle = current.instant?.captionStyle {
+                    CaptionPill(style: captionStyle, scale: family == .systemMedium ? 0.8 : 0.66)
+                        .frame(maxWidth: .infinity)
+                }
                 Text(current.friend.displayName ?? current.friend.username)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.bone)
                     .lineLimit(1)
-                if let caption = current.instant?.caption, !caption.isEmpty {
-                    Text(caption)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.bone)
-                        .lineLimit(2)
-                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -212,6 +212,12 @@ struct InstantWidgetView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    static func plainCaption(_ style: CaptionStyle) -> String {
+        guard style.kind == .review, let rating = style.rating else { return style.text }
+        let stars = String(repeating: "★", count: rating) + String(repeating: "☆", count: 5 - rating)
+        return style.text.isEmpty ? stars : "\(stars) \(style.text)"
     }
 
     /// Up to `maxDots` consecutive entries of `indices` that include
@@ -347,8 +353,10 @@ struct InstantWidgetView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                        if let caption = featured.instant?.caption, !caption.isEmpty {
-                            Text(caption)
+                        if let captionStyle = featured.instant?.captionStyle {
+                            // Lock screen is monochrome — plain text, with
+                            // stars spelled out for a review.
+                            Text(Self.plainCaption(captionStyle))
                                 .font(.caption)
                                 .lineLimit(1)
                         }

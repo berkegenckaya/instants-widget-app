@@ -358,15 +358,11 @@ struct CalendarView: View {
             SignedPhoto(instant: instant, viewModel: viewModel)
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: .infinity)
+                .overlay(alignment: .bottom) { captionPill(instant) }
                 .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
                 .contextMenu { deleteButton(instant) }
 
             HStack {
-                if let caption = instant.caption, !caption.isEmpty {
-                    Text(caption)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.bone)
-                }
                 Spacer()
                 Text(Self.dateFormatter.string(from: instant.createdAt))
                     .font(.caption)
@@ -468,6 +464,17 @@ private struct SignedPhoto: View {
         guard let decoded = await OwnPhotoCache.thumbnail(for: instant.id, maxPixel: maxPixel) else { return }
         ThumbnailCache.shared.store(decoded, fileName: memoryKey, maxPixel: maxPixel)
         image = decoded
+    }
+}
+
+/// The instant's caption as its styled pill, sitting on the photo the
+/// same way it does on friends' widgets.
+@ViewBuilder
+private func captionPill(_ instant: Instant) -> some View {
+    if let style = instant.captionStyle {
+        CaptionPill(style: style)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 14)
     }
 }
 
@@ -600,14 +607,10 @@ private struct DayInstantDetailView: View {
             SignedPhoto(instant: instant, viewModel: viewModel)
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: .infinity)
+                .overlay(alignment: .bottom) { captionPill(instant) }
                 .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
 
             HStack {
-                if let caption = instant.caption, !caption.isEmpty {
-                    Text(caption)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.bone)
-                }
                 Spacer()
                 Text(Self.dateFormatter.string(from: instant.createdAt))
                     .font(.caption)

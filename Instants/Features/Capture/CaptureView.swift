@@ -1,157 +1,35 @@
 import SwiftUI
 import InstantsKit
 
-/// One free-form sticker on the review photo — see `CaptureView`'s
-/// `placedStickers`.
-private struct PlacedSticker: Identifiable {
-    /// Text/streak/fun-preset stickers share one pill look; `.time` gets
-    /// its own more distinctive "digital clock" card (the plain pill
-    /// version read as "dandik" — cheap-looking — per direct feedback);
-    /// `.emoji` renders as a large plain emoji with no background at
-    /// all, matching Instagram's emoji stickers.
-    enum Kind {
-        case text
-        case time
-        case emoji
-    }
-
-    let id = UUID()
-    var text: String
-    var kind: Kind = .text
-    /// Normalized 0...1 within the (always-square, see `UIImage.
-    /// squareCropped()`) photo — (0.5, 0.5) is the center. The same
-    /// normalized value is used both for on-screen dragging (scaled by
-    /// the preview's rendered side length) and for compositing onto the
-    /// real image (scaled by its actual pixel dimensions), which is what
-    /// keeps preview and sent photo in agreement.
-    var position: CGPoint
-}
-
-/// Renders one sticker's content by `kind` — shared between the
-/// draggable on-screen preview and, indirectly, describes what
-/// `CaptureView.drawSticker`/`drawTimeSticker`/`drawEmojiSticker` mirror
-/// onto the actual image pixels at send time. A free function (not a
-/// `CaptureView` method) so `DraggableStickerView` can call it too.
-@ViewBuilder
-private func stickerContent(_ sticker: PlacedSticker) -> some View {
-    switch sticker.kind {
-    case .text:
-        Text(sticker.text)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(Theme.bone)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Theme.slate.opacity(0.92))
-            .clipShape(Capsule())
-    case .time:
-        Text(sticker.text)
-            .font(.system(size: 28, weight: .bold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(Theme.bone)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(Theme.carbon.opacity(0.88))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18)
-                    .stroke(Theme.flash.opacity(0.6), lineWidth: 1.5)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-    case .emoji:
-        Text(sticker.text)
-            .font(.system(size: 52))
-    }
-}
-
-/// A single draggable sticker on the review photo. Its own small `View`
-/// type (not a `CaptureView` method returning `some View`) specifically
-/// so it can hold `@State` for the in-progress drag — needed to track
-/// per-gesture movement correctly for a view placed via `.position(_:)`,
-/// and to know when it's hovering over the delete target.
-///
-/// Real bug fixed while building this: an earlier version used the drag
-/// gesture's `value.location` directly as an absolute photo-space point.
-/// `.local` coordinate space (the default) is relative to the sticker's
-/// *own* small bounds, not the photo's — so that only let a sticker move
-/// within roughly its own width/height instead of freely across the
-/// whole photo. `value.translation` (a delta from the drag's start,
-/// coordinate-space-independent in practice) added to the sticker's
-/// last committed position is the correct, standard pattern.
-private struct DraggableStickerView: View {
-    @Binding var sticker: PlacedSticker
-    let side: CGFloat
-    let deleteTargetCenter: CGPoint
-    var onDraggingChanged: (Bool) -> Void
-    var onDelete: () -> Void
-
-    @State private var dragTranslation: CGSize = .zero
-
-    private var currentPoint: CGPoint {
-        CGPoint(
-            x: sticker.position.x * side + dragTranslation.width,
-            y: sticker.position.y * side + dragTranslation.height
-        )
-    }
-
-    private var isNearDeleteTarget: Bool {
-        guard dragTranslation != .zero else { return false }
-        let dx = currentPoint.x - deleteTargetCenter.x
-        let dy = currentPoint.y - deleteTargetCenter.y
-        return (dx * dx + dy * dy).squareRoot() < 44
-    }
-
-    var body: some View {
-        stickerContent(sticker)
-            .scaleEffect(isNearDeleteTarget ? 0.6 : 1)
-            .position(currentPoint)
-            .animation(.snappy(duration: 0.15), value: isNearDeleteTarget)
-            .gesture(
-                DragGesture()
-                    .onChanged { value in
-                        dragTranslation = value.translation
-                        onDraggingChanged(true)
-                    }
-                    .onEnded { value in
-                        onDraggingChanged(false)
-                        if isNearDeleteTarget {
-                            onDelete()
-                        } else {
-                            let finalX = sticker.position.x * side + value.translation.width
-                            let finalY = sticker.position.y * side + value.translation.height
-                            sticker.position = CGPoint(
-                                x: min(max(finalX, 0), side) / side,
-                                y: min(max(finalY, 0), side) / side
-                            )
-                        }
-                        dragTranslation = .zero
-                    }
-            )
-            // Kept alongside drag-to-the-X — a quick tap to remove is a
-            // reasonable extra path and doesn't conflict with dragging.
-            .onTapGesture { onDelete() }
-    }
-}
-
 struct CaptureView: View {
     @State private var camera = CameraController()
     @State private var recents = RecentPhotosProvider()
     @State private var capturedImage: UIImage?
+    /// The caption's text (typed, or generated — see `CaptionSheet`).
     @State private var caption = ""
-    /// Free-form, Instagram-Story-style stickers (time/streak/fun
-    /// presets/emoji) — each one draggable anywhere on the photo, added
-    /// via `toolSheet`/`emojiSheet` rather than a screen-cluttering
-    /// always-visible row. Drawn onto the image's actual pixels at send
-    /// time (see `compositeStickers`). Separate from `caption`, which
-    /// stays a normal free-typed text field.
+    /// Which caption pill is on the photo; nil = no caption. See
+    /// `CaptionStyle` — captions are stored structured and drawn natively
+    /// everywhere, not baked into the photo like the emoji stickers.
+    @State private var captionKind: CaptionKind?
+    @State private var captionColor: CaptionColor = .dark
+    @State private var captionRating: Int?
+    @FocusState private var captionFocused: Bool
+    @State private var focusCaptionAfterDismiss = false
+    @State private var snap = StickerSnap()
+    /// Instagram-Story-style emoji stickers — drag, pinch, twist (see
+    /// `EmojiStickerView`), baked into the photo at send time by
+    /// `StickerCompositor`. Separate from the caption, which is stored
+    /// structured and drawn natively.
     @State private var placedStickers: [PlacedSticker] = []
     /// Non-nil while a sticker is actively being dragged — drives
-    /// showing the delete ("X") target. See `DraggableStickerView`.
+    /// showing the delete ("X") target. See `EmojiStickerView`.
     @State private var draggingStickerID: UUID?
-    @State private var showingToolSheet = false
+    @State private var showingCaptionSheet = false
     @State private var showingEmojiSheet = false
-    /// Bridges "Emoji" being tapped inside `toolSheet` to opening
+    /// Bridges "Emoji" being tapped inside `CaptionSheet` to opening
     /// `emojiSheet` right after — presenting a second `.sheet` while the
     /// first is still animating away is unreliable, so this defers it to
-    /// `toolSheet`'s `onDismiss`.
+    /// the caption sheet's `onDismiss`.
     @State private var openEmojiSheetAfterDismiss = false
     @State private var isSending = false
     @State private var errorMessage: String?
@@ -495,7 +373,7 @@ struct CaptureView: View {
     /// the `GeometryReader` here exists solely so `placedStickers`'
     /// normalized (0...1) positions can be converted to/from real point
     /// coordinates for dragging, and so those same normalized positions
-    /// map correctly onto the actual image pixels in `compositeStickers`.
+    /// map correctly onto the actual image pixels in `StickerCompositor`.
     private func reviewOverlay(_ image: UIImage) -> some View {
         ScrollView {
             VStack(spacing: 20) {
@@ -508,13 +386,15 @@ struct CaptureView: View {
                             .frame(width: side, height: side)
 
                         ForEach($placedStickers) { $sticker in
-                            DraggableStickerView(
+                            EmojiStickerView(
                                 sticker: $sticker,
                                 side: side,
                                 deleteTargetCenter: deleteTargetCenter(side: side),
+                                onBegin: { bringToFront(sticker.id) },
                                 onDraggingChanged: { isDragging in
                                     draggingStickerID = isDragging ? sticker.id : nil
                                 },
+                                onSnapChanged: { snap = $0 },
                                 onDelete: {
                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                     withAnimation(.snappy) {
@@ -523,6 +403,11 @@ struct CaptureView: View {
                                 }
                             )
                         }
+
+                        snapGuides(side: side)
+
+                        captionOverlay(side: side)
+                            .position(x: side / 2, y: side - 40)
 
                         if draggingStickerID != nil {
                             deleteTargetView
@@ -542,24 +427,41 @@ struct CaptureView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .sheet(isPresented: $showingToolSheet, onDismiss: {
+        .sheet(isPresented: $showingCaptionSheet, onDismiss: {
             if openEmojiSheetAfterDismiss {
                 openEmojiSheetAfterDismiss = false
                 showingEmojiSheet = true
             }
+            if focusCaptionAfterDismiss {
+                focusCaptionAfterDismiss = false
+                captionFocused = true
+            }
         }) {
-            toolSheet
+            CaptionSheet(
+                currentKind: captionKind,
+                currentColor: captionColor,
+                streak: bestActiveStreak,
+                onPick: applyCaption,
+                onEmoji: {
+                    showingCaptionSheet = false
+                    openEmojiSheetAfterDismiss = true
+                },
+                onRemove: {
+                    clearCaption()
+                    showingCaptionSheet = false
+                }
+            )
         }
         .sheet(isPresented: $showingEmojiSheet) { emojiSheet }
     }
 
     /// Fixed spot near the bottom-center of the (square) photo — shown
     /// only while a sticker is actively being dragged. Same coordinate
-    /// space (`0...side`) `DraggableStickerView` uses for its own
+    /// space (`0...side`) `EmojiStickerView` uses for its own
     /// position math, so hit-testing "is the sticker close enough to
     /// delete" is a plain distance check with no conversion needed.
     private func deleteTargetCenter(side: CGFloat) -> CGPoint {
-        CGPoint(x: side / 2, y: side - 46)
+        CGPoint(x: side / 2, y: side - 100)
     }
 
     private var deleteTargetView: some View {
@@ -577,22 +479,6 @@ struct CaptureView: View {
                 groupPicker
             }
 
-            TextField(
-                "",
-                text: $caption,
-                prompt: Text("Add a caption or emoji").foregroundStyle(Theme.fog)
-            )
-            .foregroundStyle(Theme.bone)
-            .padding(12)
-            .background(Theme.slate)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
-            .onChange(of: caption) { _, newValue in
-                // Limited in Unicode scalars (what the server counts), not
-                // characters — see `Instant.clampedCaption`.
-                let clamped = Instant.clampedCaption(newValue)
-                if clamped != newValue { caption = clamped }
-            }
-
             if let errorMessage {
                 Text(errorMessage)
                     .font(.footnote)
@@ -602,13 +488,19 @@ struct CaptureView: View {
             HStack {
                 iconButton(systemName: "arrow.counterclockwise", label: "Retake") {
                     capturedImage = nil
-                    caption = ""
+                    clearCaption()
                     placedStickers = []
                     errorMessage = nil
                 }
 
-                iconButton(systemName: "face.smiling", label: "Add sticker") {
-                    showingToolSheet = true
+                iconButton(systemName: "textformat", label: "Captions") {
+                    captionFocused = false
+                    showingCaptionSheet = true
+                }
+
+                iconButton(systemName: "face.smiling", label: "Add emoji") {
+                    captionFocused = false
+                    showingEmojiSheet = true
                 }
 
                 Spacer()
@@ -648,32 +540,12 @@ struct CaptureView: View {
         .accessibilityLabel(label)
     }
 
-    // MARK: - Tools (stickers drawn onto the photo)
-
-    /// Locket/Snapchat/Instagram-Story-style "fun stickers," tucked
-    /// behind the "Add sticker" button instead of an always-visible row
-    /// — the always-on row made the screen feel cluttered, per direct
-    /// feedback the same day it was built. Tapping one in `toolSheet`
-    /// drops it onto the photo at a default spot, draggable anywhere
-    /// after (`DraggableStickerView`), and it's drawn onto the actual
-    /// image pixels at send time (`compositeStickers`) — deliberately
-    /// baked into the photo itself rather than stored as separate
-    /// structured data, so no migration or widget/grid/calendar
-    /// rendering changes are needed. See the 2026-09-28 changelog entry
-    /// for the full reasoning.
-    private static let funStickerPresets = ["✨ Good times", "🥰 Miss you", "🎉 Party time", "😎 Good vibes"]
+    // MARK: - Caption & stickers
 
     private static let emojiOptions = [
         "😂", "❤️", "🔥", "😍", "👀", "🎉", "💯", "😭", "🥳", "✨",
         "🙌", "😅", "🫶", "🥲", "👍", "🎊", "🤝", "👑", "🌟", "😮"
     ]
-
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        formatter.dateStyle = .none
-        return formatter
-    }()
 
     /// The highest current streak among the *selected* groups, if any is
     /// actually active — reuses `groups` (already loaded by
@@ -685,36 +557,106 @@ struct CaptureView: View {
             .max() ?? 0
     }
 
-    private var toolSheet: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Add to photo")
-                .font(.headline)
-                .foregroundStyle(Theme.bone)
+    /// What gets posted, or nil for no caption.
+    private var composedCaptionStyle: CaptionStyle? {
+        guard let captionKind else { return nil }
+        return CaptionStyle(
+            kindRaw: captionKind.rawValue,
+            colorRaw: captionColor.rawValue,
+            rating: captionRating,
+            text: caption
+        )
+    }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 10)], spacing: 10) {
-                sheetButton("🕐 " + Self.timeFormatter.string(from: .now)) {
-                    addSticker(Self.timeFormatter.string(from: .now), kind: .time)
+    /// The caption pill sitting on the photo, Locket-style. Text and
+    /// review captions are edited right there (the pill is the text
+    /// field); generated ones reopen the sheet on tap; with no caption, a
+    /// faint "Add a message" pill starts a text caption.
+    @ViewBuilder
+    private func captionOverlay(side: CGFloat) -> some View {
+        if let captionKind {
+            let style = CaptionStyle(kind: captionKind, color: captionColor, rating: captionRating, text: caption)
+            if style.isEditableText {
+                CaptionPill(
+                    editing: style,
+                    text: $caption,
+                    prompt: captionKind == .review ? "Add a review" : "Add a message",
+                    focus: $captionFocused,
+                    onRate: { captionRating = $0 }
+                )
+                .frame(maxWidth: side - 40)
+                .onChange(of: caption) { _, newValue in
+                    // Limited in Unicode scalars (what the server counts),
+                    // not characters — see `Instant.clampedCaption`.
+                    let clamped = Instant.clampedCaption(newValue)
+                    if clamped != newValue { caption = clamped }
                 }
-                if bestActiveStreak > 0 {
-                    sheetButton("🔥 \(bestActiveStreak) day streak!") {
-                        addSticker("🔥 \(bestActiveStreak) day streak!", kind: .text)
-                    }
+            } else {
+                Button { showingCaptionSheet = true } label: {
+                    CaptionPill(style: style)
                 }
-                ForEach(Self.funStickerPresets, id: \.self) { preset in
-                    sheetButton(preset) {
-                        addSticker(preset, kind: .text)
-                    }
-                }
-                sheetButton("😀 Emoji") {
-                    showingToolSheet = false
-                    openEmojiSheetAfterDismiss = true
-                }
+                .buttonStyle(.plain)
+            }
+        } else {
+            Button {
+                captionKind = .text
+                captionFocused = true
+            } label: {
+                Text("Add a message")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.bone.opacity(0.8))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Theme.carbon.opacity(0.55), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// Instagram-style center guides while a sticker sits on them.
+    @ViewBuilder
+    private func snapGuides(side: CGFloat) -> some View {
+        if draggingStickerID != nil {
+            if snap.vertical {
+                Rectangle().fill(Theme.bone.opacity(0.7)).frame(width: 1, height: side)
+                    .position(x: side / 2, y: side / 2)
+            }
+            if snap.horizontal {
+                Rectangle().fill(Theme.bone.opacity(0.7)).frame(width: side, height: 1)
+                    .position(x: side / 2, y: side / 2)
             }
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .presentationDetents([.height(280)])
-        .presentationBackground(Theme.carbon)
+    }
+
+    private func applyCaption(_ pick: CaptionPick) {
+        let wasTyped = captionKind.map { CaptionStyle(kind: $0, text: "").isEditableText } ?? false
+        let isTyped = CaptionStyle(kind: pick.kind, text: "").isEditableText
+        if isTyped {
+            // Switching between Text/Review/colors keeps what was typed;
+            // coming from a generated caption starts empty.
+            if !wasTyped { caption = "" }
+            if let color = pick.color { captionColor = color }
+            if pick.kind != .review { captionRating = nil }
+            focusCaptionAfterDismiss = true
+        } else {
+            caption = pick.text ?? pick.kind.presetText ?? ""
+            captionRating = nil
+        }
+        captionKind = pick.kind
+        showingCaptionSheet = false
+    }
+
+    private func clearCaption() {
+        captionKind = nil
+        caption = ""
+        captionRating = nil
+        captionColor = .dark
+        captionFocused = false
+    }
+
+    private func bringToFront(_ id: UUID) {
+        guard let index = placedStickers.firstIndex(where: { $0.id == id }), index != placedStickers.count - 1 else { return }
+        placedStickers.append(placedStickers.remove(at: index))
     }
 
     private var emojiSheet: some View {
@@ -726,7 +668,7 @@ struct CaptureView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 10) {
                 ForEach(Self.emojiOptions, id: \.self) { emoji in
                     Button {
-                        addSticker(emoji, kind: .emoji)
+                        addEmoji(emoji)
                         showingEmojiSheet = false
                     } label: {
                         Text(emoji)
@@ -739,38 +681,25 @@ struct CaptureView: View {
                     .buttonStyle(.plain)
                 }
             }
+
+            Text("Drag to move · pinch to resize · twist to rotate · drag onto ✕ to remove")
+                .font(.footnote)
+                .foregroundStyle(Theme.fog)
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .presentationDetents([.height(320)])
+        .presentationDetents([.height(360)])
         .presentationBackground(Theme.carbon)
     }
 
-    private func sheetButton(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.bone)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity)
-                .background(Theme.slate)
-                .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
-                .clipShape(Capsule())
-        }
-    }
-
-    /// New stickers land staggered near the top-center rather than all
-    /// on the exact same spot, so adding a couple in a row doesn't just
-    /// pile them into one unreadable blob before the user drags them
-    /// apart — they're still free to drag from there regardless.
-    private func addSticker(_ text: String, kind: PlacedSticker.Kind) {
-        let jitter = CGFloat(placedStickers.count % 3) * 0.07
-        let position = CGPoint(x: 0.5, y: 0.16 + jitter)
+    /// New emoji land near the center, slightly staggered so several added
+    /// in a row don't stack into one blob.
+    private func addEmoji(_ emoji: String) {
+        let offset = CGFloat(placedStickers.count % 4) * 0.06
+        let position = CGPoint(x: 0.42 + offset, y: 0.38 + offset)
         withAnimation(.snappy) {
-            placedStickers.append(PlacedSticker(text: text, kind: kind, position: position))
+            placedStickers.append(PlacedSticker(emoji: emoji, position: position))
         }
-        showingToolSheet = false
     }
 
     /// Which group(s) receive this instant — this is the audience-
@@ -832,109 +761,12 @@ struct CaptureView: View {
         }
     }
 
-    /// Draws every `placedStickers` entry onto `image`'s actual pixels,
-    /// at the same normalized position it's shown at in the draggable
-    /// preview — since `image` is already square (`.squareCropped()`,
-    /// applied at capture time) that normalized position maps 1:1
-    /// without any crop-offset math.
-    private func compositeStickers(on image: UIImage, stickers: [PlacedSticker]) -> UIImage {
-        guard !stickers.isEmpty else { return image }
-        // Scale-1 format: `image.size` is pixels here (see
-        // `UIImage.pixelRendererFormat` for the 3x-scale bug this avoids).
-        let renderer = UIGraphicsImageRenderer(size: image.size, format: UIImage.pixelRendererFormat)
-        return renderer.image { _ in
-            image.draw(at: .zero)
-            for sticker in stickers {
-                let center = CGPoint(x: sticker.position.x * image.size.width, y: sticker.position.y * image.size.width)
-                switch sticker.kind {
-                case .text:
-                    drawPillSticker(sticker.text, center: center, imageWidth: image.size.width)
-                case .time:
-                    drawTimeSticker(sticker.text, center: center, imageWidth: image.size.width)
-                case .emoji:
-                    drawEmojiSticker(sticker.text, center: center, imageWidth: image.size.width)
-                }
-            }
-        }
-    }
-
-    /// Font sizes throughout are relative to the image's own width
-    /// rather than a fixed point size, so stickers stay correctly
-    /// proportioned regardless of the source photo's resolution (full
-    /// sensor res here — this runs *before* the existing downscale in
-    /// `send()`).
-    private func drawPillSticker(_ text: String, center: CGPoint, imageWidth: CGFloat) {
-        let fontSize = imageWidth * 0.04
-        let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: UIColor(Theme.bone)
-        ]
-        let textSize = (text as NSString).size(withAttributes: attributes)
-        let paddingH = fontSize * 0.7
-        let paddingV = fontSize * 0.4
-        let pillSize = CGSize(width: textSize.width + paddingH * 2, height: textSize.height + paddingV * 2)
-        let pillRect = CGRect(
-            x: center.x - pillSize.width / 2,
-            y: center.y - pillSize.height / 2,
-            width: pillSize.width,
-            height: pillSize.height
-        )
-
-        UIColor(Theme.slate).withAlphaComponent(0.92).setFill()
-        UIBezierPath(roundedRect: pillRect, cornerRadius: pillRect.height / 2).fill()
-
-        let textOrigin = CGPoint(x: pillRect.midX - textSize.width / 2, y: pillRect.midY - textSize.height / 2)
-        (text as NSString).draw(at: textOrigin, withAttributes: attributes)
-    }
-
-    /// Mirrors `stickerContent`'s `.time` case: bigger, bold, monospaced
-    /// digits on a rounded card with a subtle `Theme.flash` stroke —
-    /// deliberately distinct from the plain text pill.
-    private func drawTimeSticker(_ text: String, center: CGPoint, imageWidth: CGFloat) {
-        let fontSize = imageWidth * 0.075
-        let font = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: UIColor(Theme.bone)
-        ]
-        let textSize = (text as NSString).size(withAttributes: attributes)
-        let paddingH = fontSize * 0.55
-        let paddingV = fontSize * 0.32
-        let cardSize = CGSize(width: textSize.width + paddingH * 2, height: textSize.height + paddingV * 2)
-        let cardRect = CGRect(
-            x: center.x - cardSize.width / 2,
-            y: center.y - cardSize.height / 2,
-            width: cardSize.width,
-            height: cardSize.height
-        )
-        let path = UIBezierPath(roundedRect: cardRect, cornerRadius: cardSize.height * 0.28)
-
-        UIColor(Theme.carbon).withAlphaComponent(0.88).setFill()
-        path.fill()
-        UIColor(Theme.flash).withAlphaComponent(0.6).setStroke()
-        path.lineWidth = imageWidth * 0.0035
-        path.stroke()
-
-        let textOrigin = CGPoint(x: cardRect.midX - textSize.width / 2, y: cardRect.midY - textSize.height / 2)
-        (text as NSString).draw(at: textOrigin, withAttributes: attributes)
-    }
-
-    /// No background — a plain large emoji, matching `stickerContent`'s
-    /// `.emoji` case and how Instagram's own emoji stickers look.
-    private func drawEmojiSticker(_ text: String, center: CGPoint, imageWidth: CGFloat) {
-        let fontSize = imageWidth * 0.13
-        let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: fontSize)]
-        let textSize = (text as NSString).size(withAttributes: attributes)
-        let origin = CGPoint(x: center.x - textSize.width / 2, y: center.y - textSize.height / 2)
-        (text as NSString).draw(at: origin, withAttributes: attributes)
-    }
-
     private func send(_ image: UIImage) async {
         errorMessage = nil
         isSending = true
         defer { isSending = false }
-        let stickered = compositeStickers(on: image, stickers: placedStickers)
+        let stickered = StickerCompositor.composite(placedStickers, onto: image)
+        let captionStyle = composedCaptionStyle
         // The camera captures at the device's full sensor resolution
         // (AVCapturePhotoSettings() with no override) — on a modern
         // iPhone that's a 15-25MB JPEG even at 0.85 quality, for a photo
@@ -957,7 +789,8 @@ struct CaptureView: View {
         do {
             let sent = try await InstantRepository.shared.postInstant(
                 imageData: data,
-                caption: caption,
+                caption: captionStyle?.text,
+                captionStyle: captionStyle,
                 groupIDs: Array(selectedGroupIDs)
             )
             // The Calendar tab shows this exact photo next — seed its disk
@@ -981,7 +814,7 @@ struct CaptureView: View {
             // state directly is what actually returns to the live
             // camera/recents layout on success.
             capturedImage = nil
-            caption = ""
+            clearCaption()
             placedStickers = []
             if let defaultGroup = groups.first(where: { $0.group.isDefault }) {
                 selectedGroupIDs = [defaultGroup.id]
