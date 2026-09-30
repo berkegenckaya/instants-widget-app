@@ -2677,3 +2677,31 @@ Without 00021 the inbox shows a load error and replies fail to send.
 - The SQL was **not executed** (no local Postgres); it was reviewed by
   hand.
 - **Not device-verified.**
+
+### 2026-09-30 — Build 1.0 (3) uploaded to TestFlight
+
+The user tested on device and asked to ship.
+
+**Before shipping:**
+- Confirmed live that `00018`, `00020` and `00021` were applied
+  (`register_device_token` exists; `caption_kind`, `notifications` and
+  `instant_replies` are all queryable).
+- **`notify-friends` had NOT been redeployed since 2026-09-29.** Because
+  00021 drops the old `instants` trigger, new-instant pushes (and reply
+  pushes) were silently not being sent in production.
+- Redeployed it as version 4.
+- Smoke-tested the new `instant_shares` and `instant_replies` handlers
+  with non-existent ids; no push was sent.
+
+**Build:**
+- Bumped `CFBundleVersion` to 3 in the app and widget Info.plists.
+- Archived from the CLI with `-allowProvisioningUpdates`. Archive and
+  export both worked this time; the old "use Xcode's Run button"
+  caution still applies to Simulator entitlement checks.
+- Confirmed the archived app **and** widget carry App Group, push and
+  Sign in with Apple entitlements.
+- Exported with `method: app-store-connect, destination: upload`.
+- **Upload succeeded.**
+
+**Still manual:** the App Store Connect privacy label needs Coarse
+Location. See the steps given to the user in-session.
