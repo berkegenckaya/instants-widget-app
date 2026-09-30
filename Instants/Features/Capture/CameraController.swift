@@ -12,8 +12,21 @@ final class CameraController: NSObject {
     private var photoContinuation: CheckedContinuation<UIImage?, Never>?
     private var isConfigured = false
 
+    private var currentInput: AVCaptureDeviceInput?
+    private(set) var position: AVCaptureDevice.Position = .back
+    private(set) var flashMode: AVCaptureDevice.FlashMode = .off
+    private(set) var hasFlash = false
+
+    private static func device(at position: AVCaptureDevice.Position) -> AVCaptureDevice? {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+    }
+
     var isAvailable: Bool {
-        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil
+        Self.device(at: .back) != nil
+    }
+
+    var canFlip: Bool {
+        Self.device(at: .back) != nil && Self.device(at: .front) != nil
     }
 
     func configureIfNeeded() async {
@@ -24,16 +37,52 @@ final class CameraController: NSObject {
 
         session.beginConfiguration()
         session.sessionPreset = .photo
-        if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-           let input = try? AVCaptureDeviceInput(device: device),
-           session.canAddInput(input) {
-            session.addInput(input)
-        }
+        attachInput(for: position)
         if session.canAddOutput(output) {
             session.addOutput(output)
         }
         session.commitConfiguration()
+        applyMirroring()
         isConfigured = true
+    }
+
+    /// Swaps between the front and back camera while the session runs.
+    func flip() {
+        guard isConfigured, canFlip else { return }
+        position = position == .back ? .front : .back
+        session.beginConfiguration()
+        if let currentInput { session.removeInput(currentInput) }
+        attachInput(for: position)
+        session.commitConfiguration()
+        applyMirroring()
+    }
+
+    /// Off -> auto -> on. Only meaningful when the current camera has a
+    /// flash (the front camera and some iPads don't).
+    func cycleFlash() {
+        guard hasFlash else { return }
+        switch flashMode {
+        case .off: flashMode = .auto
+        case .auto: flashMode = .on
+        default: flashMode = .off
+        }
+    }
+
+    private func attachInput(for position: AVCaptureDevice.Position) {
+        guard let device = Self.device(at: position),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else { return }
+        session.addInput(input)
+        currentInput = input
+        hasFlash = device.hasFlash
+        if !hasFlash { flashMode = .off }
+    }
+
+    /// Match the saved photo to the selfie-style mirrored preview.
+    private func applyMirroring() {
+        guard let connection = output.connection(with: .video), connection.isVideoMirroringSupported else { return }
+        connection.automaticallyAdjustsVideoMirroring = false
+        connection.isVideoMirrored = position == .front
     }
 
     func start() {
@@ -56,7 +105,11 @@ final class CameraController: NSObject {
         guard isConfigured else { return nil }
         return await withCheckedContinuation { continuation in
             self.photoContinuation = continuation
-            output.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+            let settings = AVCapturePhotoSettings()
+            if output.supportedFlashModes.contains(flashMode) {
+                settings.flashMode = flashMode
+            }
+            output.capturePhoto(with: settings, delegate: self)
         }
     }
 }

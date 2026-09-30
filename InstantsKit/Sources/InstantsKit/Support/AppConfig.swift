@@ -32,4 +32,24 @@ public enum AppConfig {
         }
         return value
     }
+
+    /// TODO: replace with the real App Store URL once Phase 8 (Deployment)
+    /// ships — there's no listing yet, so the "Invite friends" share sheet
+    /// (see `InviteFriendsButton`) links to the placeholder marketing site
+    /// for now rather than a URL that would 404. Not a deep link either:
+    /// associated-domains/universal-links infra to auto-friend a sender on
+    /// first launch is future work, deliberately out of scope until the
+    /// app is actually listed (see CLAUDE.md's Friends-screen changelog
+    /// entry for the reasoning).
+    /// Real, publicly-reachable pages as of 2026-09-28 (public GitHub
+    /// Gists — no custom domain needed, see that day's changelog entry)
+    /// — good enough for TestFlight's Beta App Review. Revisit before a
+    /// real App Store submission: App Store Connect's "App Privacy"
+    /// nutrition-label form may call for a more detailed policy than
+    /// these gists currently have.
+    public static let privacyPolicyURL = URL(string: "https://gist.github.com/berkegenckaya/f15cd16c1637707a2a29e0dbc8be1544")!
+    public static let termsURL = URL(string: "https://gist.github.com/berkegenckaya/865d389709a88be8792628992cfb65a0")!
+    public static let supportURL = URL(string: "https://gist.github.com/berkegenckaya/fe4d6ac3b529a2489428b9ac41d3ae2a")!
+
+    public static let appStoreURLPlaceholder = URL(string: "https://apps.apple.com/app/instants")!
 }

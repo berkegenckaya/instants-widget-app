@@ -120,13 +120,49 @@ public final class GroupRepository: Sendable {
     /// Every group the signed-in user owns, with member profiles
     /// resolved — what the Groups screen and the capture-flow group
     /// picker both need.
+    ///
+    /// Fetches every group's members concurrently (a `TaskGroup`, not a
+    /// sequential loop) — with N groups this used to be N back-to-back
+    /// round trips before returning anything, which is exactly the kind
+    /// of "why is Capture/Profile slow to load" delay real usage
+    /// surfaced. Streaks were already a single batched call; only the
+    /// per-group members fetch needed this.
     public func fetchMyGroupsWithMembers() async throws -> [GroupWithMembers] {
         let groups = try await fetchMyGroups()
-        var results: [GroupWithMembers] = []
-        for group in groups {
-            let members = (try? await fetchMembers(groupID: group.id)) ?? []
-            results.append(GroupWithMembers(group: group, members: members))
+        let streaks = (try? await fetchStreaks(groupIDs: groups.map(\.id))) ?? [:]
+        let membersByGroupID = await withTaskGroup(of: (UUID, [Profile]).self) { taskGroup in
+            for group in groups {
+                taskGroup.addTask {
+                    let members = (try? await self.fetchMembers(groupID: group.id)) ?? []
+                    return (group.id, members)
+                }
+            }
+            var result: [UUID: [Profile]] = [:]
+            for await (groupID, members) in taskGroup {
+                result[groupID] = members
+            }
+            return result
         }
-        return results
+        return groups.map { group in
+            GroupWithMembers(group: group, members: membersByGroupID[group.id] ?? [], streak: streaks[group.id])
+        }
+    }
+
+    // MARK: - Streaks
+
+    /// Batched read of `group_streaks` (see migration `00012` and
+    /// `GroupStreak`'s doc comment) for the given groups, keyed by group
+    /// id. A group with no row yet (never evaluated, or evaluated to 0
+    /// and reset) simply isn't in the returned dictionary —
+    /// `GroupWithMembers.init` fills in a zeroed streak for that case.
+    public func fetchStreaks(groupIDs: [UUID]) async throws -> [UUID: GroupStreak] {
+        guard !groupIDs.isEmpty else { return [:] }
+        let rows: [GroupStreak] = try await client
+            .from("group_streaks")
+            .select("group_id, current_streak")
+            .in("group_id", values: groupIDs)
+            .execute()
+            .value
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0.groupID, $0) })
     }
 }

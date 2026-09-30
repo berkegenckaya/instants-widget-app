@@ -10,6 +10,7 @@ final class FriendsViewModel {
     private(set) var searchResults: [Profile] = []
     private(set) var pendingOutgoingIDs: Set<UUID> = []
     private(set) var friendIDs: Set<UUID> = []
+    private var blockedIDs: Set<UUID> = []
 
     var searchQuery = "" {
         didSet { scheduleSearch() }
@@ -33,8 +34,12 @@ final class FriendsViewModel {
             let (friendRowsResult, incomingResult, outgoingResult) = try await (friendRows, incoming, outgoing)
             friends = friendRowsResult.map { $0.otherProfile(currentUserID: myID) }
             friendIDs = Set(friends.map(\.id))
+            friendshipIDsByFriendID = Dictionary(
+                uniqueKeysWithValues: friendRowsResult.map { ($0.otherProfile(currentUserID: myID).id, $0.id) }
+            )
             incomingRequests = incomingResult
             pendingOutgoingIDs = outgoingResult
+            blockedIDs = Set(((try? await ModerationRepository.shared.fetchBlocked()) ?? []).map(\.id))
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -54,7 +59,7 @@ final class FriendsViewModel {
             do {
                 let results = try await ProfileRepository.shared.searchUsernames(matching: query)
                 guard !Task.isCancelled else { return }
-                searchResults = results.filter { $0.id != myID }
+                searchResults = results.filter { $0.id != myID && !blockedIDs.contains($0.id) }
             } catch {
                 guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
@@ -71,6 +76,23 @@ final class FriendsViewModel {
         }
     }
 
+    /// The accepted `friendships` row per friend id — kept so
+    /// `removeFriend` has the friendship id to delete without a second
+    /// fetch (the row itself isn't otherwise shown in the UI).
+    private var friendshipIDsByFriendID: [UUID: UUID] = [:]
+
+    func removeFriend(_ friend: Profile) async {
+        guard let friendshipID = friendshipIDsByFriendID[friend.id] else { return }
+        do {
+            try await FriendshipRepository.shared.removeFriend(friendshipID: friendshipID, otherUserID: friend.id)
+            friends.removeAll { $0.id == friend.id }
+            friendIDs.remove(friend.id)
+            friendshipIDsByFriendID.removeValue(forKey: friend.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func respond(to request: FriendshipWithProfiles, accept: Bool) async {
         guard let myID else { return }
         let otherUserID = request.otherProfile(currentUserID: myID).id
@@ -81,6 +103,7 @@ final class FriendsViewModel {
                 let friend = request.otherProfile(currentUserID: myID)
                 friends.append(friend)
                 friendIDs.insert(friend.id)
+                friendshipIDsByFriendID[friend.id] = request.id
             }
         } catch {
             errorMessage = error.localizedDescription

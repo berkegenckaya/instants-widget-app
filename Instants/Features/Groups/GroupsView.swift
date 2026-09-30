@@ -5,7 +5,21 @@ struct GroupsView: View {
     @State private var viewModel = GroupsViewModel()
     @State private var newGroupName = ""
 
+    /// True when shown as a section inside `FriendsView` (which owns the
+    /// navigation title and background).
+    var embedded = false
+
     var body: some View {
+        if embedded {
+            content
+        } else {
+            content
+                .background(Theme.carbon)
+                .navigationTitle("Groups")
+        }
+    }
+
+    private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 createSection
@@ -35,8 +49,6 @@ struct GroupsView: View {
             }
             .padding(20)
         }
-        .background(Theme.carbon)
-        .navigationTitle("Groups")
         .task { await viewModel.load() }
         .refreshable { await viewModel.load() }
     }
@@ -93,6 +105,11 @@ struct GroupsView: View {
                     .foregroundStyle(Theme.fog)
             }
             Spacer()
+            if group.streak.currentStreak > 0 {
+                Text("🔥 \(group.streak.currentStreak)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.bone)
+            }
             Image(systemName: "chevron.right")
                 .font(.caption)
                 .foregroundStyle(Theme.fog)

@@ -15,6 +15,9 @@ public enum AppGroupStore {
     private static let friendInstantsKey = "friendInstants"
     private static let groupsKey = "widgetGroups"
     private static let stackIndexKeyPrefix = "groupStackIndex."
+    private static let seenKey = "seenInstantIDs"
+    private static let pendingViewsKey = "pendingViewIDs"
+    private static let maxSeenRemembered = 500
 
     /// Shared container directory both the app and widget extension can
     /// write/read files in (used by `ImageCache` for cached photos).
@@ -51,6 +54,54 @@ public enum AppGroupStore {
     public static func saveGroups(_ groups: [WidgetGroup]) {
         guard let data = try? JSONEncoder.instantsEncoder.encode(groups) else { return }
         defaults?.set(data, forKey: groupsKey)
+    }
+
+    /// Instants this device has opened (in-app) or tapped through (on the
+    /// widget) — drives the feed's "new" dot. Shared with the widget
+    /// extension, which records taps without any network access.
+    public static func seenInstantIDs() -> Set<UUID> {
+        Set((defaults?.stringArray(forKey: seenKey) ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    /// Records views locally (for the dot) and queues them for upload —
+    /// the app flushes the queue to the server on its next sync.
+    public static func recordViews(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        var seen = defaults?.stringArray(forKey: seenKey) ?? []
+        var pending = defaults?.stringArray(forKey: pendingViewsKey) ?? []
+        for id in ids.map(\.uuidString) {
+            if !seen.contains(id) { seen.append(id) }
+            if !pending.contains(id) { pending.append(id) }
+        }
+        defaults?.set(Array(seen.suffix(maxSeenRemembered)), forKey: seenKey)
+        defaults?.set(pending, forKey: pendingViewsKey)
+    }
+
+    /// Returns and clears the upload queue.
+    public static func takePendingViews() -> [UUID] {
+        let pending = (defaults?.stringArray(forKey: pendingViewsKey) ?? []).compactMap(UUID.init(uuidString:))
+        defaults?.removeObject(forKey: pendingViewsKey)
+        return pending
+    }
+
+    public static func requeuePendingViews(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        var pending = defaults?.stringArray(forKey: pendingViewsKey) ?? []
+        for id in ids.map(\.uuidString) where !pending.contains(id) { pending.append(id) }
+        defaults?.set(pending, forKey: pendingViewsKey)
+    }
+
+    /// Wipes everything the widget could show — called on sign-out and
+    /// account deletion so a previous user's friends never linger on the
+    /// home screen.
+    public static func clearAll() {
+        defaults?.removeObject(forKey: friendInstantsKey)
+        defaults?.removeObject(forKey: groupsKey)
+        defaults?.removeObject(forKey: seenKey)
+        defaults?.removeObject(forKey: pendingViewsKey)
+        for key in defaults?.dictionaryRepresentation().keys ?? [:].keys where key.hasPrefix(stackIndexKeyPrefix) {
+            defaults?.removeObject(forKey: key)
+        }
     }
 
     /// Which member of a group's stack is currently front-facing on the

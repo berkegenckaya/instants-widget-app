@@ -1,0 +1,40 @@
+import Foundation
+import Supabase
+
+/// Sign-out and account deletion (App Review Guideline 5.1.1(v)).
+public final class AccountRepository: Sendable {
+    public static let shared = AccountRepository()
+
+    private var client: SupabaseClient { SupabaseService.shared.client }
+    private static let bucket = "instant-photos"
+
+    private init() {}
+
+    /// Clears what the widget caches on disk so a previous account's
+    /// friends never remain on the home screen. Callers reload widget
+    /// timelines afterwards.
+    public static func clearLocalCaches() {
+        AppGroupStore.clearAll()
+        ImageCache.removeAll()
+    }
+
+    public func signOut() async throws {
+        Self.clearLocalCaches()
+        try await AuthService.shared.signOut()
+    }
+
+    /// Removes the user's photos from Storage, then deletes the auth user
+    /// (which cascades through every table — see migration `00010`).
+    /// Storage goes first and aborts on failure so a retry is possible
+    /// while the account still exists.
+    public func deleteAccount() async throws {
+        let instants = try await InstantRepository.shared.fetchMyInstants()
+        let paths = instants.map(\.storagePath)
+        for chunk in stride(from: 0, to: paths.count, by: 100).map({ Array(paths[$0..<min($0 + 100, paths.count)]) }) {
+            _ = try await client.storage.from(Self.bucket).remove(paths: chunk)
+        }
+        try await client.rpc("delete_my_account").execute()
+        Self.clearLocalCaches()
+        try? await client.auth.signOut(scope: .local)
+    }
+}

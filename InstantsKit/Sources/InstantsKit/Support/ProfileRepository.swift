@@ -59,6 +59,115 @@ public final class ProfileRepository: Sendable {
         }
     }
 
+    /// Updates the editable profile fields. Username collisions surface
+    /// as `.usernameTaken`, same as `claimUsername`.
+    @discardableResult
+    public func updateProfile(username: String, displayName: String?) async throws -> Profile {
+        guard let userID = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        // Encodes nil as an explicit JSON null (the synthesized Encodable
+        // would omit it, so clearing the display name would silently do
+        // nothing).
+        struct Payload: Encodable {
+            let username: String
+            let display_name: String?
+            enum CodingKeys: String, CodingKey { case username, display_name }
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(username, forKey: .username)
+                try container.encode(display_name, forKey: .display_name)
+            }
+        }
+        do {
+            return try await client
+                .from("profiles")
+                .update(Payload(username: username, display_name: displayName))
+                .eq("id", value: userID)
+                .select()
+                .single()
+                .execute()
+                .value
+        } catch let error as PostgrestError where error.code == "23505" {
+            throw ProfileRepositoryError.usernameTaken
+        }
+    }
+
+    /// Sets (or clears, with nil) the mood emoji.
+    @discardableResult
+    public func updateMood(_ emoji: String?) async throws -> Profile {
+        guard let userID = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        struct Payload: Encodable {
+            let mood_emoji: String?
+            enum CodingKeys: String, CodingKey { case mood_emoji }
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(mood_emoji, forKey: .mood_emoji)
+            }
+        }
+        return try await client
+            .from("profiles")
+            .update(Payload(mood_emoji: emoji))
+            .eq("id", value: userID)
+            .select()
+            .single()
+            .execute()
+            .value
+    }
+
+    /// Uploads a new avatar (caller downsizes to ~512px JPEG) and points
+    /// the profile at it. Path components are lowercased — the Storage
+    /// RLS compares the first folder to `auth.uid()::text`, which is
+    /// always lowercase (see `InstantRepository.postInstant`).
+    @discardableResult
+    public func uploadAvatar(_ jpegData: Data) async throws -> Profile {
+        guard let userID = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        let previous = try? await fetchOwnProfile()?.avatarURL
+        let path = "\(userID.uuidString.lowercased())/\(UUID().uuidString.lowercased()).jpg"
+        _ = try await client.storage.from(AvatarURLCache.bucket).upload(
+            path,
+            data: jpegData,
+            options: FileOptions(contentType: "image/jpeg")
+        )
+        let profile = try await setAvatarPath(path, userID: userID)
+        if let previous { _ = try? await client.storage.from(AvatarURLCache.bucket).remove(paths: [previous]) }
+        return profile
+    }
+
+    @discardableResult
+    public func removeAvatar() async throws -> Profile {
+        guard let userID = AuthService.shared.currentUserID else {
+            throw ProfileRepositoryError.notSignedIn
+        }
+        let previous = try? await fetchOwnProfile()?.avatarURL
+        let profile = try await setAvatarPath(nil, userID: userID)
+        if let previous { _ = try? await client.storage.from(AvatarURLCache.bucket).remove(paths: [previous]) }
+        return profile
+    }
+
+    private func setAvatarPath(_ path: String?, userID: UUID) async throws -> Profile {
+        struct Payload: Encodable {
+            let avatar_url: String?
+            enum CodingKeys: String, CodingKey { case avatar_url }
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(avatar_url, forKey: .avatar_url)
+            }
+        }
+        return try await client
+            .from("profiles")
+            .update(Payload(avatar_url: path))
+            .eq("id", value: userID)
+            .select()
+            .single()
+            .execute()
+            .value
+    }
+
     public func searchUsernames(matching query: String) async throws -> [Profile] {
         guard !query.isEmpty else { return [] }
         return try await client

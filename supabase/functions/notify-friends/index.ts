@@ -1,23 +1,42 @@
-// Phase 6 — push fan-out. Triggered by a Database Webhook (see
-// supabase/migrations/00005_notify_friends_webhook.sql) on every INSERT
-// into `instants`: looks up the poster's accepted friends, finds their
-// registered device tokens, and sends each a silent
-// (content-available: 1) APNs push so their app can refresh the App
-// Group cache and reload the widget without anyone opening the app.
+// Phase 6 — push fan-out, extended 2026-09-28 to cover several event
+// types instead of just one. Triggered by several separate Database
+// Webhooks / scheduled cron functions (`pg_net`, see
+// supabase/migrations/00005_notify_friends_webhook.sql, 00013_notify_
+// social_events.sql, 00014_notify_reactions.sql, 00015_group_streak_
+// risk.sql, 00016_group_streak_broken_and_milestone.sql), all POSTing
+// to this same function with a `{ type, table, record }` envelope — the
+// dispatch below branches on `table` (and, for `friendships`, on
+// `record.status`) rather than needing several separate deployed
+// functions/secrets sets:
+//
+//   1. INSERT on `instants` — the original Phase 6 behavior: tells every
+//      accepted friend to refresh their widget, PLUS (new) shows them a
+//      real "<name> posted an Instant" banner. Combining `alert` and
+//      `content-available: 1` in one push is Apple's documented pattern
+//      for "show something AND silently refresh" — no second push needed.
+//   2. INSERT on `friendships` where status = 'pending' — notifies the
+//      addressee they got a friend request.
+//   3. UPDATE on `friendships` where status becomes 'accepted' — notifies
+//      the original requester their request was accepted.
+//   4. INSERT on `instant_reactions` — notifies the instant's poster
+//      someone reacted (INSERT-only, see 00014's comment).
+//   5. A daily cron scan (`group_streak_risk`) — notifies a whole group
+//      that its streak is at risk because someone hasn't posted yet today.
+//   6. `evaluate_group_streaks()`'s daily cron detecting a streak that
+//      broke (`group_streak_broken`) or crossed a milestone
+//      (`group_streak_milestone`) — notifies the whole group either way.
 //
 // Requires three secrets, set via `supabase secrets set` (not committed
-// here — see CLAUDE.md "Deployment"), none of which exist yet (no paid
-// Apple Developer Program membership — see "Apple Developer Account
-// Timing"):
+// here — see CLAUDE.md "Deployment"):
 //   APNS_KEY_ID    — the .p8 Auth Key's Key ID, from App Store Connect
 //   APNS_TEAM_ID   — the Apple Developer team ID
 //   APNS_AUTH_KEY  — the .p8 file's contents (PEM), as a single string
 // Until those exist, this function detects it's unconfigured and no-ops
-// with a 200, so wiring the Database Webhook up early doesn't break
-// anything — see CLAUDE.md's Phase 6 changelog entry.
+// with a 200 — see CLAUDE.md's Phase 6 changelog entry (this safety net
+// predates the paid account existing and is kept regardless).
 //
-// Deploy with JWT verification off — the call comes from Postgres
-// (pg_net) on every insert, not a signed-in user:
+// Deploy with JWT verification off — every caller is Postgres (pg_net)
+// on a row change, not a signed-in user:
 //   supabase functions deploy notify-friends --no-verify-jwt
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -34,20 +53,57 @@ Deno.serve(async (req) => {
   }
 
   const payload = await req.json().catch(() => null);
-  const instant = payload?.record;
-  if (!instant?.user_id) {
-    return json({ status: "ignored", message: "No instants row in webhook payload" }, 200);
+  const table: string | undefined = payload?.table;
+  const record = payload?.record;
+  if (!table || !record) {
+    return json({ status: "ignored", message: "No table/record in webhook payload" }, 200);
   }
 
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,
     // Service role — this function runs server-side and intentionally
-    // needs to read across users (friends' tokens), which RLS would
-    // otherwise block. Never exposed to any client.
+    // needs to read across users (friends' tokens, other users'
+    // profiles), which RLS would otherwise block. Never exposed to any
+    // client.
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
   );
 
-  const posterId: string = instant.user_id;
+  const jwt = await buildApnsJwt({ keyId, teamId, authKeyPem });
+
+  if (table === "instants") {
+    return await handleNewInstant({ supabase, jwt, instant: record });
+  }
+  if (table === "friendships") {
+    if (record.status === "pending") {
+      return await handleFriendRequest({ supabase, jwt, friendship: record });
+    }
+    if (record.status === "accepted") {
+      return await handleFriendAccepted({ supabase, jwt, friendship: record });
+    }
+  }
+  if (table === "instant_reactions") {
+    return await handleReaction({ supabase, jwt, reaction: record });
+  }
+  if (table === "group_streak_risk") {
+    return await handleStreakRisk({ supabase, jwt, groupId: record.group_id });
+  }
+  if (table === "group_streak_broken") {
+    return await handleStreakBroken({ supabase, jwt, groupId: record.group_id, oldStreak: record.old_streak });
+  }
+  if (table === "group_streak_milestone") {
+    return await handleStreakMilestone({ supabase, jwt, groupId: record.group_id, streak: record.streak, milestone: record.milestone });
+  }
+  return json({ status: "ignored", message: `Unhandled table/status: ${table}/${record.status}` }, 200);
+});
+
+/// Original Phase 6 behavior, plus a visible "<name> posted an Instant"
+/// banner alongside the silent widget-refresh push.
+async function handleNewInstant(args: { supabase: ReturnType<typeof createClient>; jwt: string; instant: any }): Promise<Response> {
+  const { supabase, jwt, instant } = args;
+  const posterId: string | undefined = instant.user_id;
+  if (!posterId) {
+    return json({ status: "ignored", message: "No instants row in webhook payload" }, 200);
+  }
 
   const { data: friendships, error: friendshipsError } = await supabase
     .from("friendships")
@@ -55,9 +111,7 @@ Deno.serve(async (req) => {
     .eq("status", "accepted")
     .or(`requester_id.eq.${posterId},addressee_id.eq.${posterId}`);
 
-  if (friendshipsError) {
-    return json({ status: "error", message: friendshipsError.message }, 500);
-  }
+  if (friendshipsError) return json({ status: "error", message: friendshipsError.message }, 500);
 
   const friendIds = (friendships ?? []).map((f) =>
     f.requester_id === posterId ? f.addressee_id : f.requester_id
@@ -66,24 +120,222 @@ Deno.serve(async (req) => {
     return json({ status: "ok", sent: 0, reason: "poster has no accepted friends" }, 200);
   }
 
+  const [{ data: tokens, error: tokensError }, posterProfile] = await Promise.all([
+    supabase.from("device_tokens").select("token, environment").in("user_id", friendIds),
+    fetchProfileName(supabase, posterId),
+  ]);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
+
+  const alert = {
+    title: `${posterProfile} posted an Instant`,
+    body: typeof instant.caption === "string" && instant.caption.length > 0 ? instant.caption : "Tap to see it",
+  };
+  const data = { type: "new_instant", posterId, instantId: instant.id };
+
+  const results = await Promise.allSettled(
+    (tokens ?? []).map((t) =>
+      sendPush({ token: t.token, environment: t.environment, jwt, alert, contentAvailable: true, data })
+    )
+  );
+  const sent = results.filter((r) => r.status === "fulfilled").length;
+  return json({ status: "ok", sent, attempted: results.length }, 200);
+}
+
+/// New: tells the addressee "<requester> sent you a friend request."
+async function handleFriendRequest(args: { supabase: ReturnType<typeof createClient>; jwt: string; friendship: any }): Promise<Response> {
+  const { supabase, jwt, friendship } = args;
+  const addresseeId: string | undefined = friendship.addressee_id;
+  const requesterId: string | undefined = friendship.requester_id;
+  if (!addresseeId || !requesterId) {
+    return json({ status: "ignored", message: "Friendship row missing requester/addressee" }, 200);
+  }
+
+  const [{ data: tokens, error: tokensError }, requesterName] = await Promise.all([
+    supabase.from("device_tokens").select("token, environment").eq("user_id", addresseeId),
+    fetchProfileName(supabase, requesterId),
+  ]);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
+
+  const alert = { title: "New friend request", body: `${requesterName} wants to be friends on Instants` };
+  const data = { type: "friend_request", friendshipId: friendship.id, requesterId };
+
+  const results = await Promise.allSettled(
+    (tokens ?? []).map((t) => sendPush({ token: t.token, environment: t.environment, jwt, alert, data }))
+  );
+  const sent = results.filter((r) => r.status === "fulfilled").length;
+  return json({ status: "ok", sent, attempted: results.length }, 200);
+}
+
+/// New: tells the original requester "<addressee> accepted your friend request."
+async function handleFriendAccepted(args: { supabase: ReturnType<typeof createClient>; jwt: string; friendship: any }): Promise<Response> {
+  const { supabase, jwt, friendship } = args;
+  const addresseeId: string | undefined = friendship.addressee_id;
+  const requesterId: string | undefined = friendship.requester_id;
+  if (!addresseeId || !requesterId) {
+    return json({ status: "ignored", message: "Friendship row missing requester/addressee" }, 200);
+  }
+
+  const [{ data: tokens, error: tokensError }, addresseeName] = await Promise.all([
+    supabase.from("device_tokens").select("token, environment").eq("user_id", requesterId),
+    fetchProfileName(supabase, addresseeId),
+  ]);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
+
+  const alert = { title: "Friend request accepted", body: `${addresseeName} accepted your friend request` };
+  const data = { type: "friend_accepted", otherUserId: addresseeId };
+
+  const results = await Promise.allSettled(
+    (tokens ?? []).map((t) => sendPush({ token: t.token, environment: t.environment, jwt, alert, data }))
+  );
+  const sent = results.filter((r) => r.status === "fulfilled").length;
+  return json({ status: "ok", sent, attempted: results.length }, 200);
+}
+
+/// New: tells the instant's poster "<reactor> reacted <emoji> to your
+/// Instant." INSERT-only trigger (see 00014) — a changed reaction goes
+/// through UPDATE and isn't wired, deliberately, to avoid re-notifying
+/// the poster every time a reactor swaps their emoji.
+async function handleReaction(args: { supabase: ReturnType<typeof createClient>; jwt: string; reaction: any }): Promise<Response> {
+  const { supabase, jwt, reaction } = args;
+  const instantId: string | undefined = reaction.instant_id;
+  const reactorId: string | undefined = reaction.user_id;
+  const emoji: string = typeof reaction.emoji === "string" ? reaction.emoji : "👍";
+  if (!instantId || !reactorId) {
+    return json({ status: "ignored", message: "Reaction row missing instant_id/user_id" }, 200);
+  }
+
+  const { data: instant, error: instantError } = await supabase
+    .from("instants")
+    .select("user_id")
+    .eq("id", instantId)
+    .maybeSingle();
+  if (instantError) return json({ status: "error", message: instantError.message }, 500);
+  const posterId: string | undefined = instant?.user_id;
+  if (!posterId) {
+    return json({ status: "ignored", message: "Reacted-to instant not found" }, 200);
+  }
+  // Defensive — RLS doesn't currently forbid reacting to your own
+  // instant, though the UI never offers it. Skip rather than push
+  // someone a notification about their own reaction.
+  if (reactorId === posterId) {
+    return json({ status: "ok", sent: 0, reason: "self-reaction" }, 200);
+  }
+
+  const [{ data: tokens, error: tokensError }, reactorName] = await Promise.all([
+    supabase.from("device_tokens").select("token, environment").eq("user_id", posterId),
+    fetchProfileName(supabase, reactorId),
+  ]);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
+
+  const alert = { title: "New reaction", body: `${reactorName} reacted ${emoji} to your Instant` };
+  const data = { type: "reaction", instantId, reactorId };
+
+  const results = await Promise.allSettled(
+    (tokens ?? []).map((t) => sendPush({ token: t.token, environment: t.environment, jwt, alert, data }))
+  );
+  const sent = results.filter((r) => r.status === "fulfilled").length;
+  return json({ status: "ok", sent, attempted: results.length }, 200);
+}
+
+/// New: tells every member of a group (owner included) that its streak
+/// is at risk today because someone hasn't posted yet — fired by a daily
+/// cron scan (see 00015), not a row trigger.
+async function handleStreakRisk(args: { supabase: ReturnType<typeof createClient>; jwt: string; groupId: string }): Promise<Response> {
+  const { supabase, jwt, groupId } = args;
+  const { userIDs, groupName } = await fetchGroupMemberUserIDs(supabase, groupId);
+  if (userIDs.length === 0) {
+    return json({ status: "ignored", message: "Group has no members to notify" }, 200);
+  }
+
   const { data: tokens, error: tokensError } = await supabase
     .from("device_tokens")
     .select("token, environment")
-    .in("user_id", friendIds);
+    .in("user_id", userIDs);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
 
-  if (tokensError) {
-    return json({ status: "error", message: tokensError.message }, 500);
-  }
-
-  const jwt = await buildApnsJwt({ keyId, teamId, authKeyPem });
+  const alert = { title: "Streak at risk", body: `🔥 ${groupName}'s streak is at risk — someone hasn't posted today` };
+  const data = { type: "streak_risk", groupId };
 
   const results = await Promise.allSettled(
-    (tokens ?? []).map((t) => sendSilentPush({ token: t.token, environment: t.environment, jwt }))
+    (tokens ?? []).map((t) => sendPush({ token: t.token, environment: t.environment, jwt, alert, data }))
   );
   const sent = results.filter((r) => r.status === "fulfilled").length;
-
   return json({ status: "ok", sent, attempted: results.length }, 200);
-});
+}
+
+/// New: tells every member of a group its streak just ended — fired by
+/// `evaluate_group_streaks()`'s daily cron when it detects
+/// old_streak > 0 and new_streak = 0 (see 00016).
+async function handleStreakBroken(args: { supabase: ReturnType<typeof createClient>; jwt: string; groupId: string; oldStreak: number }): Promise<Response> {
+  const { supabase, jwt, groupId } = args;
+  const { userIDs, groupName } = await fetchGroupMemberUserIDs(supabase, groupId);
+  if (userIDs.length === 0) {
+    return json({ status: "ignored", message: "Group has no members to notify" }, 200);
+  }
+
+  const { data: tokens, error: tokensError } = await supabase
+    .from("device_tokens")
+    .select("token, environment")
+    .in("user_id", userIDs);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
+
+  const alert = { title: "Streak ended", body: `💔 ${groupName}'s streak ended — start a new one today` };
+  const data = { type: "streak_broken", groupId };
+
+  const results = await Promise.allSettled(
+    (tokens ?? []).map((t) => sendPush({ token: t.token, environment: t.environment, jwt, alert, data }))
+  );
+  const sent = results.filter((r) => r.status === "fulfilled").length;
+  return json({ status: "ok", sent, attempted: results.length }, 200);
+}
+
+/// New: tells every member of a group it just crossed a streak
+/// milestone (7/30/100 days) — fired by the same cron as
+/// `handleStreakBroken` (see 00016).
+async function handleStreakMilestone(args: { supabase: ReturnType<typeof createClient>; jwt: string; groupId: string; streak: number; milestone: number }): Promise<Response> {
+  const { supabase, jwt, groupId, milestone } = args;
+  const { userIDs, groupName } = await fetchGroupMemberUserIDs(supabase, groupId);
+  if (userIDs.length === 0) {
+    return json({ status: "ignored", message: "Group has no members to notify" }, 200);
+  }
+
+  const { data: tokens, error: tokensError } = await supabase
+    .from("device_tokens")
+    .select("token, environment")
+    .in("user_id", userIDs);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
+
+  const alert = { title: "Streak milestone!", body: `🎉 ${groupName} hit a ${milestone}-day streak!` };
+  const data = { type: "streak_milestone", groupId, milestone };
+
+  const results = await Promise.allSettled(
+    (tokens ?? []).map((t) => sendPush({ token: t.token, environment: t.environment, jwt, alert, data }))
+  );
+  const sent = results.filter((r) => r.status === "fulfilled").length;
+  return json({ status: "ok", sent, attempted: results.length }, 200);
+}
+
+/// Shared by the three group-streak handlers above: a group's owner +
+/// every member, deduplicated, plus the group's name for the alert body.
+async function fetchGroupMemberUserIDs(supabase: ReturnType<typeof createClient>, groupId: string): Promise<{ userIDs: string[]; groupName: string }> {
+  const [{ data: group }, { data: members }] = await Promise.all([
+    supabase.from("groups").select("owner_id, name").eq("id", groupId).maybeSingle(),
+    supabase.from("group_members").select("friend_id").eq("group_id", groupId),
+  ]);
+  const ids = new Set<string>((members ?? []).map((m) => m.friend_id));
+  if (group?.owner_id) ids.add(group.owner_id);
+  return { userIDs: [...ids], groupName: group?.name ?? "Your group" };
+}
+
+/// `display_name` when set, falling back to `username` — same
+/// precedence every other screen in the app uses for showing a person's
+/// name. Falls back to a generic label rather than throwing if the
+/// profile lookup itself fails; a notification firing with a slightly
+/// worse name beats a notification not firing at all.
+async function fetchProfileName(supabase: ReturnType<typeof createClient>, userId: string): Promise<string> {
+  const { data } = await supabase.from("profiles").select("username, display_name").eq("id", userId).maybeSingle();
+  return data?.display_name || data?.username || "Someone";
+}
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -92,23 +344,44 @@ function json(body: unknown, status: number): Response {
   });
 }
 
-async function sendSilentPush(args: { token: string; environment: string; jwt: string }): Promise<void> {
+/// Sends one APNs push. With `alert` present this is a normal, visible
+/// notification (`apns-push-type: alert`, high priority) — optionally
+/// also carrying `content-available: 1` so `AppDelegate`'s background
+/// handler still runs alongside showing the banner (Apple's documented
+/// pattern for "visible AND silently refresh", used by `new_instant`).
+/// Without `alert` (not used today, kept for any future silent-only
+/// case) it falls back to the original background-only push.
+async function sendPush(args: {
+  token: string;
+  environment: string;
+  jwt: string;
+  alert?: { title: string; body: string };
+  contentAvailable?: boolean;
+  data?: Record<string, unknown>;
+}): Promise<void> {
   const host = args.environment === "production"
     ? "https://api.push.apple.com"
     : "https://api.sandbox.push.apple.com";
+
+  const aps: Record<string, unknown> = {};
+  if (args.alert) {
+    aps.alert = args.alert;
+    aps.sound = "default";
+  }
+  if (args.contentAvailable) {
+    aps["content-available"] = 1;
+  }
 
   const response = await fetch(`${host}/3/device/${args.token}`, {
     method: "POST",
     headers: {
       "authorization": `bearer ${args.jwt}`,
       "apns-topic": APNS_TOPIC,
-      "apns-push-type": "background",
-      "apns-priority": "5",
+      "apns-push-type": args.alert ? "alert" : "background",
+      "apns-priority": args.alert ? "10" : "5",
       "content-type": "application/json",
     },
-    // content-available: 1, no alert/sound/badge — a silent push whose
-    // only job is to wake the app so it can sync and reload the widget.
-    body: JSON.stringify({ aps: { "content-available": 1 } }),
+    body: JSON.stringify({ aps, ...(args.data ?? {}) }),
   });
 
   if (!response.ok) {

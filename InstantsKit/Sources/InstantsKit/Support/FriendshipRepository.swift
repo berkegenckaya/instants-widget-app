@@ -93,6 +93,43 @@ public final class FriendshipRepository: Sendable {
         }
     }
 
+    /// Unfriends `otherUserID` — deletes the friendship row (needs the
+    /// `00009` delete policy; see that migration's comment for why this
+    /// was silently broken even for declining, before this) and best-
+    /// effort undoes the mutual default-group membership `respond
+    /// (accept:)` set up: removes `otherUserID` from any group *I* own,
+    /// and removes myself from their default group (the only one of
+    /// their groups I can discover the id of — see the "friends can
+    /// read each other's default group" RLS policy; a group they added
+    /// me to manually that I don't own isn't otherwise visible to my
+    /// client at all today, so it's out of scope here, not silently
+    /// skipped).
+    public func removeFriend(friendshipID: UUID, otherUserID: UUID) async throws {
+        // `groups`' "friends can read each other's default group" RLS
+        // policy requires an *accepted* friendship to still exist — so
+        // their default group id has to be looked up before the
+        // friendship row is deleted below, not after.
+        let theirDefaultGroup = try? await GroupRepository.shared.fetchFriendsDefaultGroup(ownerID: otherUserID)
+
+        _ = try await client
+            .from("friendships")
+            .delete()
+            .eq("id", value: friendshipID)
+            .execute()
+
+        try? await removeEachOtherFromDefaultGroups(otherUserID: otherUserID, theirDefaultGroup: theirDefaultGroup)
+    }
+
+    private func removeEachOtherFromDefaultGroups(otherUserID: UUID, theirDefaultGroup: Group?) async throws {
+        let myGroups = try await GroupRepository.shared.fetchMyGroups()
+        for group in myGroups {
+            try? await GroupRepository.shared.removeMember(groupID: group.id, friendID: otherUserID)
+        }
+        if let theirDefaultGroup, let me = AuthService.shared.currentUserID {
+            try? await GroupRepository.shared.removeMember(groupID: theirDefaultGroup.id, friendID: me)
+        }
+    }
+
     public func fetchIncomingRequests() async throws -> [FriendshipWithProfiles] {
         guard let me = AuthService.shared.currentUserID else {
             throw ProfileRepositoryError.notSignedIn

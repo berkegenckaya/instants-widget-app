@@ -33,13 +33,6 @@ struct AuthView: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
                 .disabled(viewModel.isSigningIn)
 
-                // Requires a paid Apple Developer account to actually
-                // complete on a real device (see CLAUDE.md "Apple
-                // Developer Account Timing") — works once that's set up.
-                Text("Requires an Apple Developer account (coming soon)")
-                    .font(.caption)
-                    .foregroundStyle(Theme.fog)
-
                 #if DEBUG
                 Rectangle()
                     .fill(Theme.line)

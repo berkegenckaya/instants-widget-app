@@ -21,6 +21,11 @@ final class GroupsViewModel {
             let (groupsResult, friendshipsResult) = try await (fetchedGroups, fetchedFriendships)
             groups = groupsResult
             friends = friendshipsResult.map { $0.otherProfile(currentUserID: me) }
+        } catch is CancellationError {
+            // See FriendsFeedViewModel.load() — WidgetSetupView now runs
+            // this alongside a sibling `.task`, and it's reachable from a
+            // pull-to-refresh too, so a cancelled in-flight load is
+            // expected here, not a real error.
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -5,7 +5,12 @@ import InstantsKit
 /// Bridges "I have friends and photos in Supabase" to "my widget shows
 /// them" — syncs `FriendInstantsSyncService` into the App Group cache and
 /// asks WidgetKit to reload. Also doubles as the manual refresh path
-/// until Phase 6 (push-driven freshness) exists.
+/// until Phase 6 (push-driven freshness) exists. Reached from
+/// `ProfileView`'s General section as "Widget sync status" — the
+/// Widgets *card grid* itself (one card per group) now lives directly on
+/// `ProfileView`, since that's the screen someone thinks of as "my
+/// widgets" (see the 2026-09-27 changelog entry); this screen is just
+/// the how-to-add instructions + per-friend sync troubleshooting.
 struct WidgetSetupView: View {
     @State private var friendInstants: [FriendInstant] = []
     @State private var isSyncing = false
@@ -15,6 +20,9 @@ struct WidgetSetupView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                WidgetPreviewMockup()
+                    .frame(maxWidth: .infinity)
+
                 instructions
 
                 section(title: "Friends") {
@@ -71,7 +79,7 @@ struct WidgetSetupView: View {
             Text("Add the widget")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.fog)
-            Text("Long-press your home screen → tap “+” → search “Instants” → add it. It shows every friend by default — long-press the widget and choose a specific group instead if you've made one. Tap the widget to cycle through that group's photos.")
+            Text("Long-press your home screen → tap “+” → search “Instants” → add it. It shows every friend by default — long-press the widget and choose a specific group instead if you've made one (see Widgets on your Profile). Tap the widget to cycle through that group's photos.")
                 .font(.subheadline)
                 .foregroundStyle(Theme.bone)
         }
@@ -111,6 +119,9 @@ struct WidgetSetupView: View {
             friendInstants = try await FriendInstantsSyncService.shared.sync()
             WidgetCenter.shared.reloadAllTimelines()
             lastSyncedAt = .now
+        } catch is CancellationError {
+            // See FriendsFeedViewModel.load() — expected when this
+            // screen is left mid-sync, not a real error.
         } catch {
             errorMessage = error.localizedDescription
         }

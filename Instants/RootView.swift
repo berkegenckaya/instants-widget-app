@@ -10,10 +10,16 @@ import WidgetKit
 struct RootView: View {
     private enum Stage {
         case loading
+        case onboarding
         case needsAuth
         case needsUsername
         case ready(Profile)
     }
+
+    /// Local-only (not shared via App Group — purely per-install), so
+    /// onboarding is shown exactly once per device regardless of
+    /// sign-in state.
+    private static let hasSeenOnboardingKey = "hasSeenOnboarding"
 
     @State private var stage: Stage = .loading
 
@@ -24,6 +30,11 @@ struct RootView: View {
                 ZStack {
                     Theme.carbon.ignoresSafeArea()
                     ProgressView().tint(Theme.bone)
+                }
+            case .onboarding:
+                OnboardingView {
+                    UserDefaults.standard.set(true, forKey: Self.hasSeenOnboardingKey)
+                    stage = .needsAuth
                 }
             case .needsAuth:
                 AuthView()
@@ -44,7 +55,8 @@ struct RootView: View {
 
     private func refreshStage(session: Session?) async {
         guard session != nil else {
-            stage = .needsAuth
+            let hasSeenOnboarding = UserDefaults.standard.bool(forKey: Self.hasSeenOnboardingKey)
+            stage = hasSeenOnboarding ? .needsAuth : .onboarding
             return
         }
         do {

@@ -54,7 +54,7 @@ struct GroupDetailView: View {
 
     private func memberRow(_ friend: Profile, isMember: Bool, group: GroupWithMembers) -> some View {
         HStack(spacing: 12) {
-            InitialsAvatar(username: friend.username)
+            AvatarView(profile: friend)
             Text(friend.username)
                 .foregroundStyle(Theme.bone)
             Spacer()

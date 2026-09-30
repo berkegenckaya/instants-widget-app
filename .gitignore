@@ -4,12 +4,14 @@ xcuserdata/
 *.xcuserstate
 DerivedData/
 .build/
+build/
 
 # Secrets — see Config/Secrets.xcconfig.example for the template
 Config/Secrets.xcconfig
 
 # Swift Package Manager
 InstantsKit/.build/
+InstantsKit/build/
 InstantsKit/.swiftpm/
 .swiftpm/
 

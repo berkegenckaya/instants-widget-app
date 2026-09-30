@@ -2,27 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Sign in with Apple (com.apple.developer.applesignin) and Push
-	     Notifications (aps-environment) are deliberately left out of
-	     this file — see CLAUDE.md "Apple Developer Account Timing".
-
-	     Found the hard way (Phase 5): with NO development team set at
-	     all, Xcode's automatic signing silently produced a binary with
-	     an EMPTY entitlements dict — not just the two restricted ones,
-	     ALL of them, including App Groups, which a free personal team
-	     *does* support. That silently broke the widget's App Group
-	     cache with no build error anywhere. Setting DEVELOPMENT_TEAM to
-	     the free personal team ID fixed that, but Sign in with Apple and
-	     Push are still restricted to a paid Apple Developer Program
-	     membership even with a real team — so they stay out of this
-	     file until that membership exists, to avoid the same failure
-	     mode recurring. Re-add both keys below once the paid account is
-	     set up:
-	       <key>com.apple.developer.applesignin</key>
-	       <array><string>Default</string></array>
-	       <key>aps-environment</key>
-	       <string>development</string>
-	-->
+	<!-- Sign in with Apple and Push re-enabled 2026-09-28 once the paid
+	     Apple Developer Program membership was purchased — see CLAUDE.md
+	     "Apple Developer Account Timing" for the full history of why
+	     these were kept out until now (Phase 5's empty-entitlements
+	     signing bug, and the fact both keys genuinely require a paid
+	     account). -->
+	<key>com.apple.developer.applesignin</key>
+	<array>
+		<string>Default</string>
+	</array>
+	<key>aps-environment</key>
+	<string>development</string>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.com.berkegenckaya.instants</string>

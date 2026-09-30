@@ -175,6 +175,16 @@ style touches are wanted later without abandoning the widget (e.g. a
 brief post-send undo window), treat those as additive UI details on top
 of the current persistent-photo model, not a re-architecture.
 
+**2026-09-27 addendum — the 2h widget/feed visibility window doesn't
+change this.** `FriendInstantsSyncService.visibilityWindow` moved from
+24h to 2h (see that day's changelog entry) purely to control how long a
+friend's photo counts as "current" for the widget/feed — the instant
+itself, its Storage object, and the poster's own History are completely
+unaffected and never deleted. This is a visibility retune, not a step
+toward Instagram Instants' ephemeral model; the widget is still always
+showing *something* (the most recent photo within the window, or an
+empty state), never "this message has expired and is gone."
+
 ## Design
 
 **Grounding:** the real product surface isn't the app screens — it's a
@@ -242,24 +252,26 @@ counter chrome unless near the limit) before sending.
 
 ## Apple Developer Account Timing
 
-**Still no paid Apple Developer Program membership** — will be purchased
-later. A **free** Apple ID *has* been added to Xcode (Settings → Accounts)
-as of Phase 5, giving a real personal team (`3H3C93V5CH`,
-`DEVELOPMENT_TEAM` in `Config/Shared.xcconfig`) — this is a different,
-free thing from the paid Program, and turned out to be required for even
-basic capabilities like App Groups to work at all (see the Phase 5
-changelog's "App Group signing saga" — with *no* team set, Xcode silently
-signs with zero entitlements, not just the restricted ones).
+**Paid Apple Developer Program membership purchased 2026-09-28** — see
+that day's changelog entry for the activation/turn-on steps actually
+performed (entitlements re-enabled, Sign in with Apple verified on a
+real device, Push/APNs secrets set and the `notify-friends` function
+confirmed making real APNs calls). The Team ID did **not** change when
+the personal team was upgraded to a paid membership — it's still
+`3H3C93V5CH` in `Config/Shared.xcconfig`, so nothing there needed
+touching. History below is kept for context on why things were
+structured the way they were pre-paid-account.
 
-- **Works fine on the free personal team:** everything except Sign in with
-  Apple and Push/APNs — including App Groups, which this plan originally
-  (incorrectly) assumed would "just work" regardless of account state. It
-  doesn't "just work" without at least a free team signed in; see Phase 5.
-- **Still needs the paid account:** Sign in with Apple (Phase 2) and Push
-  Notifications/APNs (Phase 6) remain genuinely restricted to a paid
-  Program membership. They're coded but commented out of
-  `Instants.entitlements` for now (re-add when the account exists).
-- **A real device is also now part of the toolchain, not optional:**
+- **Before 2026-09-28, worked fine on the free personal team:**
+  everything except Sign in with Apple and Push/APNs — including App
+  Groups, which this plan originally (incorrectly) assumed would "just
+  work" regardless of account state. It doesn't "just work" without at
+  least a free team signed in; see Phase 5.
+- **Needed the paid account (now resolved):** Sign in with Apple
+  (Phase 2) and Push Notifications/APNs (Phase 6) were genuinely
+  restricted to a paid Program membership. Both are now live — see the
+  2026-09-28 changelog entry.
+- **A real device is also part of the toolchain, not optional:**
   Apple's automatic signing requires at least one registered device UDID
   before it will generate *any* Development-type provisioning profile,
   including for Simulator-only builds, once capability-requiring
@@ -267,8 +279,12 @@ signs with zero entitlements, not just the restricted ones).
   connected via USB once satisfies this. Real hardware also turned out to
   be the only reliable way to test the widget at all this session — see
   Phase 5's changelog entry on the Simulator's AppEntity resolution bug.
-- Purchase the paid Program ($99/yr) before testing Phase 2 or Phase 6 for
-  real, and definitely before Phase 8 (Deployment).
+  **Note: the Simulator cannot receive real APNs pushes at all** — it
+  gets a fabricated device token that Apple's push service doesn't
+  recognize, so a second *real* device is needed to fully confirm "a
+  friend's widget updates without opening the app," not just a second
+  Simulator account (see the 2026-09-28 entry for what was and wasn't
+  verified with only one real device available).
 
 ## Local Setup
 
@@ -339,8 +355,8 @@ on each phase.
       package) builds and runs in Simulator.
 - [x] **2. Auth & profile** — `profiles` table + username claim screen
       built and working end-to-end via debug anonymous sign-in. Sign in
-      with Apple is code-complete but untestable until the paid Apple
-      Developer account exists (see "Apple Developer Account Timing").
+      with Apple verified working on a real device as of 2026-09-28 (see
+      that day's changelog entry).
 - [x] **3. Friend graph** — search, requests, `friendships` table, friend
       list UI. Verified end-to-end against the live database.
 - [x] **4. Capture & upload** — camera capture, recents picker, Storage
@@ -355,10 +371,15 @@ on each phase.
       full-bleed with `.contentMarginsDisabled()`. See the changelog's
       "App Group signing saga" entry — this phase's real blocker was
       project signing configuration, not application logic.
-- [~] **6. Push-driven freshness** — code-complete: `notify-friends` Edge
-      Function, device token registration, silent-push handler, webhook
-      trigger. Safely inert (no-ops) until the paid Apple Developer
-      account exists — see changelog for the exact turn-on steps.
+- [~] **6. Push-driven freshness** — turned on 2026-09-28: APNs secrets
+      set, `notify-friends` deployed, confirmed making real (~2.8s) calls
+      to APNs and returning 200 after a live post, with real device
+      tokens present in `device_tokens`. Marked `[~]` rather than `[x]`
+      because full confirmation ("a friend's widget updates without
+      opening the app") still needs a **second real device** — only one
+      was available this session, and the Simulator cannot receive real
+      APNs pushes (see "Apple Developer Account Timing"). Flip to `[x]`
+      once that's actually seen working.
 - [~] **7. Polish** — real app icon done (see changelog). Still open:
       privacy manifest (`PrivacyInfo.xcprivacy`), further empty-state and
       error-handling passes.
@@ -1078,3 +1099,1163 @@ session — no CLI link to the user's account in this environment) and
 then verified end-to-end (two test users, one custom group with a
 subset of friends, confirm a friend *outside* the shared group cannot
 see the new instant while a member can) the same way Phases 2–5 were.
+
+### 2026-09-24 — Live device testing found two real bugs: RLS recursion, and UUID casing
+
+Testing the Friend Groups feature against the live project and a real
+device (`00006` had been pushed but never exercised through the actual
+app) surfaced two genuine bugs, neither visible from reading the SQL:
+
+1. **`infinite recursion detected in policy for relation "instants"`,
+   fixed by `00007_fix_instant_shares_recursion.sql`.** The `instants`
+   SELECT policy subqueries `instant_shares`; `instant_shares`' own
+   "posters can read their own instant shares" policy subqueried
+   `instants` right back — each read of one re-triggered the other's
+   RLS, forever. Fixed by moving the "do I own this instant?" check into
+   a `security definer` function (`public.owns_instant`), which runs as
+   the function owner and bypasses RLS on `instants`, breaking the
+   cycle. Applied to both the read and insert policies on
+   `instant_shares` that reference `instants`.
+
+2. **Every account created before `00006` shipped had no default
+   group at all**, because `ensureDefaultGroup()` only runs on
+   `claimUsername` (new accounts) and `respond(accept:)` (new
+   friendships) — it never ran retroactively for existing rows. Showed
+   up as "no groups yet" in the Groups tab and blocked posting entirely.
+   Fixed by a one-time backfill, `00008_backfill_default_groups.sql`:
+   creates the missing `is_default` group for every profile that lacks
+   one, then backfills `group_members` from every already-`accepted`
+   friendship in both directions.
+
+3. **Real bug, not an RLS issue: `InstantRepository.postInstant()`'s
+   photo upload failed with `new row violates row-level security
+   policy` for every real (non-scripted) post.** The storage path was
+   built as `"\(me.uuidString)/\(UUID().uuidString).jpg"`. Foundation's
+   `UUID.uuidString` always renders **uppercase**, but the storage RLS
+   policy's `(storage.foldername(name))[1] = auth.uid()::text` compares
+   against Postgres's `auth.uid()::text`, which is always **lowercase**
+   — a plain string comparison, so the case mismatch made the check fail
+   unconditionally. This had been true since Storage RLS was introduced
+   in `00001`; it went unnoticed because every prior "verified against
+   the live project" check in this session's changelog used curl
+   scripts that happened to generate lowercase UUIDs by construction,
+   never the real Swift upload path. Fixed by lowercasing both path
+   components in `InstantRepository.swift`. **Any code that builds a
+   Storage path (or otherwise compares a client-side UUID against
+   `auth.uid()` server-side) must lowercase it — this is a general
+   Swift/Postgres UUID-casing trap, not specific to this one call site.**
+
+4. **Sending a photo from the real device appeared to hang forever
+   ("yükleniyor" spinner, no error, no timeout) after bug #3 above was
+   fixed.** Not a bug in the RLS/repository logic — `CaptureView`'s
+   camera capture used `AVCapturePhotoSettings()` with no resolution
+   override, so `sessionPreset = .photo` captures at the device's full
+   sensor resolution (12-48MP depending on device). Even at 0.85 JPEG
+   quality that's routinely a 15-25MB file for a photo that only ever
+   renders in a small widget tile or a Profile history thumbnail —
+   uploading that over a real (non-simulator, non-curl-seeded-small-
+   image) connection just took a very long time, which looks
+   indistinguishable from a hang since there's no upload-progress UI.
+   Fixed by downscaling to a 1600px longest-side cap (`UIImage.resized
+   (maxDimension:)` in `CaptureView.swift`) before compressing, so a
+   send actually completes quickly regardless of the source photo's
+   native resolution.
+
+5. **The real bug behind "send just hangs, nothing happens":** not a
+   network/hang issue at all — confirmed by inspecting the live project
+   directly, `postInstant()` was succeeding every time (7 real rows,
+   correct lowercase storage paths, uploaded within seconds each). The
+   actual bug was `CaptureView.send()` calling `@Environment(\.dismiss)`
+   on success. `CaptureView` is a **tab root** — the root view of its
+   own `NavigationStack` inside `MainTabView`, not something pushed or
+   presented — so `dismiss()` there is a silent no-op: no error, no
+   effect, the review screen just stays exactly as it was. From the
+   user's side this looked identical to a stuck upload, so they kept
+   editing the caption and pressing Send again on the *same still-
+   selected photo* — confirmed directly from Storage: 6 of the 7
+   uploaded objects had byte-identical ETags, i.e. the same JPEG
+   uploaded repeatedly with only the caption changing. Fixed by
+   resetting `capturedImage`/`caption`/`selectedGroupIDs` directly on
+   success instead of calling `dismiss()` — the correct way to "return
+   to the previous screen" from a tab root, where there is no
+   presentation to dismiss. **General lesson: `dismiss()` silently
+   no-ops on a tab root; don't reach for it there, reset state
+   directly.** All 7 duplicate test rows + their Storage objects were
+   deleted from the live project after this was confirmed (via the
+   service role key, since RLS otherwise blocks deleting another
+   user's — here, the real test account's — rows).
+
+6. **Tapping a group member with no photo yet opened the app instead of
+   advancing to the next member.** Found by the user directly (friends
+   with `testfriend1`/`testfriend2`, who had posted, and `alice1`, who
+   hadn't — the widget landed on `alice1`'s "waiting for first instant"
+   slot and tapping it launched the app). Real bug, not a stub: in
+   `InstantWidgetView`, the "member has no photo yet" branch rendered a
+   plain `VStack` with no `Button(intent:)` around it, unlike the
+   photo-present branch — so a tap there fell through to WidgetKit's
+   default tap behavior (open the containing app) instead of running
+   `AdvanceGroupStackIntent`. Fixed by restructuring so *any* group with
+   at least one member (`!entry.stack.isEmpty`) renders one shared
+   `Button(intent:)`, with only its *inner content* varying between the
+   photo (`stackedPhotoContent`) and the "waiting for X" placeholder
+   (`waitingContent`) — both are equally tappable-to-advance now. Only
+   "no group configured" and "no one in this group at all" stay
+   non-interactive, since there's genuinely nothing to advance to in
+   those two cases.
+
+**How this was found:** rather than UI-tapping through the app manually,
+two real test accounts (`testfriend1`, `testfriend2`) were scripted via
+curl against the live Supabase project — signup, username claim, default
+group creation, mirroring exactly what the app's repositories do — then
+the user sent real friend requests to them from their own device
+(`berke1`), which were accepted via the same scripted accounts. This
+surfaced bug #2 immediately (`berke1`'s default group didn't exist to
+add anyone to). Bug #3 only surfaced once the user tried posting a real
+photo from the device itself — the curl-based verification pattern this
+session had relied on since Phase 2 could not have caught it, since it
+never exercises the actual Swift code path. Lesson for future sessions:
+**curl-scripted backend verification proves the schema/RLS design is
+correct; it does not prove the client code sends data in the form that
+design expects.** Both need checking once a bug like this is possible.
+
+### 2026-09-24 — Batch: Friends screen split + unfriend, 24h freshness, sync efficiency, marketability polish
+
+Eight related changes, planned and built together per the user's
+request to discuss several updates before doing them in one batch — see
+the plan doc `hey-claude-i-want-buzzing-elephant.md` for full detail on
+each; this entry is the summary.
+
+**A. Friends screen split + unfriend.** `FriendsView` now has a
+segmented control: "Manage" (today's search/requests/friend list, each
+row gaining a "Remove" action behind a confirmation dialog) and
+"Instants" (new — finally builds out the `Features/Feed/` concept that
+had been an empty placeholder folder since Phase 1: friends' current
+visible photos, in-app). The Instants tab is deliberately thin
+(`FriendsFeedViewModel` just calls the existing
+`FriendInstantsSyncService.sync()` and renders its result via the
+already-shared `ImageCache` — no new network/caching path).
+
+**Found while implementing, not planned:** `friendships` never had a
+DELETE RLS policy at all (`00001_init.sql` — select/insert/update only,
+confirmed by re-reading the migration in full). This means declining a
+request (`FriendshipRepository.respond(accept: false)`, which calls
+`.delete()`) has silently done nothing since Phase 3 — RLS blocks it,
+and a blocked delete returns success with zero rows, not an error, so
+it never surfaced. Same bug class as the Storage DELETE gap fixed in
+Phase 4's `00003`. Fixed by `00009_friendships_delete_and_group_leave.sql`,
+alongside a second new policy `group_members` needed anyway: "users can
+remove themselves from any group" (`friend_id = auth.uid()`), since
+unfriending must undo the mutual default-group membership set up on
+accept, which requires leaving a group you don't own.
+`FriendshipRepository.removeFriend(friendshipID:otherUserID:)` looks up
+the other user's default group id *before* deleting the friendship row
+(the RLS policy for reading it requires the friendship to still be
+accepted), then best-effort removes both sides' default-group
+membership. **Known, accepted limitation:** a custom (non-default)
+group a friend added you to isn't otherwise visible to your client at
+all today (no RLS policy lets you read a group you don't own besides
+someone's default one) — so unfriending can't clean those up either;
+not a regression, just an existing gap this batch didn't need to close.
+
+**B. 24-hour freshness window.** `FriendInstantsSyncService` now
+ignores an instant older than 24h when picking a friend's "current"
+photo — a friend who posted three weeks ago and never again now
+correctly shows "no instant yet" instead of a stale photo forever.
+Visibility-only: nothing is deleted, Profile's own History list is
+completely unaffected (confirmed with the user before building this —
+see the plan doc's clarifying questions). "New replaces old" needed no
+new code: the newest-per-friend reduction already did that.
+
+**C. Skip redundant re-downloads.** Found while estimating Supabase
+free-tier capacity for the user (1GB storage / 5GB egress per month):
+`FriendInstantsSyncService.downloadAndCache` was unconditionally
+re-downloading every friend's photo on every sync — manual, app-launch,
+and the widget's 30-minute periodic reload — even when unchanged. Now
+checks `ImageCache` for an existing file under that instant's id first
+(exposed as `ImageCache.fileName(forInstantID:)`, the same key `store`
+already used) and skips the network call on a hit. Confirmed with the
+user this is *not* made redundant by the future paid-account push setup
+(Phase 6): push changes *when* `sync()` fires, not what it redundantly
+re-downloads inside each call.
+
+**D-H: marketability/UI polish**, proposed by request ("sen daha
+yaratıcı olma konusunda benden daha iyisin... bu seçenekleri
+değerlendir") and confirmed via direct questions:
+- **D. First-run onboarding** (`Features/Onboarding/OnboardingView.swift`)
+  — 3 pages (pitch → how it works → get started) shown once before
+  `AuthView`, gated by a local (not App-Group-shared) `UserDefaults`
+  flag in `RootView`. Nothing about the widget-first pitch had ever
+  been stated anywhere in the app before this.
+- **E. Invite friends** (`InviteFriendsButton`, in Friends' "Manage"
+  tab) — a `ShareLink`-based invite message, since search-by-username
+  only ever found people who'd already installed. Links to a
+  placeholder App Store URL (`AppConfig.appStoreURLPlaceholder`,
+  clearly marked TODO) since there's no real listing yet (Phase 8) —
+  deliberately not building deep-link/associated-domains infra against
+  a URL that doesn't exist.
+- **F. Dark launch screen** — `UILaunchScreen` in Info.plist was an
+  empty `<dict/>`, so cold launch flashed the system default white
+  screen before the app's fixed-dark theme took over. Fixed with the
+  modern `UIColorName` mechanism (no storyboard) pointing at a new
+  `LaunchBackground` color-catalog entry matching `Theme.carbon`
+  exactly — a launch screen can't reference the code-defined `Theme`
+  enum, so this one token has to be duplicated into Assets.xcassets.
+- **G. Widget preview mockup** (`WidgetPreviewMockup`) — a small,
+  code-drawn (no image asset) "phone frame with the widget in it"
+  visual, replacing/supplementing `WidgetSetupView`'s plain-text
+  instructions and doubling as onboarding's page-1 hero.
+- **H. Send confirmation moment** — `CaptureView.send()` now shows a
+  brief `checkmark.circle.fill` in `Theme.flash` (the one accent color,
+  and per CLAUDE.md "Design" specifically reserved for the capture/
+  record moment — sending *is* that moment) with a haptic, for ~0.4s
+  before resetting to the capture layout. Kept to one icon and one
+  haptic — no multi-stage animation — per the "spend your boldness in
+  one place" design principle already governing this app.
+
+**Not yet done:** `00009_friendships_delete_and_group_leave.sql` needs
+pushing to the live project via the SQL Editor (same manual step every
+migration this session has needed) before unfriend/decline actually
+work end-to-end; then live-verify per the plan doc's Verification
+section.
+
+**Follow-up bug found via live device testing (same day):** posting a
+new instant while an older one was already showing left Profile's
+"current" card (and would equally have affected the new Friends'
+Instants feed) stuck on the previous photo until the app was fully
+force-quit and reopened. Root cause: `MainTabView`'s tabs each keep
+their view alive once first visited — standard `TabView` behavior — so
+`ProfileView`'s `.task { await viewModel.load() }` only ever runs once,
+on first visit, and does not re-fire just from switching back to that
+tab later. Posting from Capture had no way to tell an already-visited
+Profile tab that its cached `instants` array was now stale. Fixed with
+a small cross-tab signal, `InstantsChangeSignal` (InstantsKit,
+`@MainActor @Observable`, a `version` counter bumped once by
+`InstantRepository.postInstant` on every successful post): `ProfileView`
+and `FriendsView`'s Instants feed both `.onChange(of:
+InstantsChangeSignal.shared.version)` and reload. Deliberately not a
+general shared data store — just enough to fix "a tab I'm already on
+doesn't know something changed elsewhere," the specific class of bug
+this was.
+
+### 2026-09-24 — App Store readiness batch + widget-first feature batch
+
+**Readiness (no paid account needed):** 3-tab shell (Friends / Capture /
+Profile, Capture in the middle and selected on launch); Groups moved into
+`FriendsView` as a third segment (Instants / Friends / Groups); Settings
+(Profile → gear): edit profile, blocked users, widget setup (the old
+Widget tab), legal links, sign out, **delete account**. Report/Block
+(`UserModerationMenu`, `ModerationRepository`), instant delete, both
+`PrivacyInfo.xcprivacy` files. Migration `00010` adds `blocks`, `reports`,
+`is_blocked_between()` (friend-request RLS) and `delete_my_account()`
+(deletes the auth user; everything cascades; the client removes Storage
+photos first). Sign out now also clears the widget's App Group cache —
+previously a previous account's friends stayed on the home screen.
+**Still open:** real Privacy/Terms/Support URLs (`AppConfig` placeholders),
+Sign in with Apple token revocation on delete (needs the paid account).
+
+**Widget-first features:**
+- Widget families: small, medium (up to 3 friends side by side, names shown
+  only there), lock-screen circular + rectangular. Widget images are decoded
+  with `ImageCache.thumbnail(...)` (ImageIO downsample) — decoding several
+  full 1600px cached photos in an extension risks the memory limit.
+- Mood emoji (`profiles.mood_emoji`, fixed 10-emoji `MoodPicker`) and avatar
+  photo (private `avatars` bucket, path stored in the existing `avatar_url`,
+  **lowercase** uid folder). Mood shows as a small badge on widget tiles.
+- "Seen by": `instant_views`. **A view = opened in the app OR tapped through
+  on the widget** — iOS cannot report a passive widget glance, and the UI
+  says so. Widget taps (`AdvanceGroupStackIntent`) are recorded offline in
+  `AppGroupStore` and uploaded by `InstantViewRepository.flushPending()` at
+  the start of every sync (the widget still never touches the network). The
+  same local seen-set drives the feed's "new" dot.
+- Reactions (`instant_reactions`, one per user per instant; five quick
+  emoji in `InstantViewerView`), summarised on Profile with the seen-by list.
+- Undo send: 5 s "Sent · Undo" pill; undo deletes the instant (friends who
+  synced inside the window may already have it — accepted until push exists).
+- Camera: front/back flip and flash (off/auto/on).
+- Also fixed: `updateProfile` could not clear the display name (synthesized
+  `Encodable` omits nil) — nullable payloads now encode explicit nulls.
+
+**Push steps:** run `00010` and `00011` in the Supabase SQL Editor. Mood,
+avatar, seen-by and reactions error until `00011` is applied.
+
+### 2026-09-27 — Leaning closer to Locket's UI, 2h visibility window, group streaks
+
+User shared Locket's actual screens (grid home feed, swipeable friend
+viewer, friends/groups management sheet, widget-cards profile screen,
+Memories calendar with streak) and asked to close the gap where it made
+sense, plus one deliberate divergence: instants should stop counting as
+"current" much sooner than a day, "more Snapchat than Locket." See this
+session's plan doc for the full context/scope discussion (confirmed with
+the user via AskUserQuestion before building): the 2h change is
+**visibility-only, not deletion** (see the Product Positioning addendum
+above), and "Instagram/Snapchat/Messages friend-finding" was explicitly
+declined as out of scope (no such third-party API exists) — the existing
+`InviteFriendsButton` ShareLink stays as the one growth loop.
+
+**What changed:**
+- `FriendInstantsSyncService.visibilityWindow`: 24h → 2h. One line, same
+  mechanism as before (still client-side, still never deletes anything).
+- `FriendsView`'s Instants tab: vertical list → 3-column `LazyVGrid`
+  mosaic, one tile per friend with a *current* instant only (friends still
+  waiting on their first photo don't get an empty grid tile — that state
+  now lives only in the Friends/Manage segment).
+- `InstantViewerView`: was a single-instant `fullScreenCover`, now a
+  `TabView(.page)` carousel over every posted `FriendInstant` — swiping
+  moves between friends instead of dismiss-and-reopen. View-recording and
+  reaction-loading moved from `.task` (fired once) to `.task(id:
+  selection)` (fires per page).
+- `WidgetSetupView`: gained a "Widgets" card grid above the existing sync-
+  status list — one card per group (the default "All Friends" group plus
+  any custom ones), reusing `GroupsViewModel`/`GroupDetailView` so there's
+  still exactly one source of truth for group membership, just a second,
+  friendlier surface for it (the standalone Groups tab is unchanged).
+  Includes a "Create" card for a new group inline.
+- New `MemoriesView`/`MemoriesViewModel` (`Instants/Features/Profile/`): a
+  monthly calendar of the user's own instants (via the existing
+  `InstantRepository.fetchMyInstants()` — no new fetch path), reached via
+  a calendar icon on `ProfileView`'s toolbar. Additive — the flat History
+  list stays. No "Rollcalls" tab (no equivalent feature exists here).
+- `CaptureView` gained a small "N · History" chip under the shutter,
+  linking straight to `MemoriesView`; `FriendsView`'s Manage tab section
+  header now shows a live friend count. Both cosmetic, no enforced limit
+  (Locket's hard "20 friends" cap was deliberately not copied).
+
+**Group streaks (new, backend + UI) — "everyone posts" model, confirmed
+with the user, not pairwise/Snapchat-style:** a group's streak continues
+for a UTC calendar day only if its owner *and every member* posted at
+least one instant that day.
+- Migration `00012_group_streaks.sql`: `group_streaks` table (`group_id`
+  PK, `current_streak`, `last_completed_date`), a `security definer`
+  function `public.evaluate_group_streaks()` that walks every group and
+  checks yesterday's completion, and a `pg_cron` job running it daily at
+  00:05 UTC. Deliberately server-side/scheduled, not computed client-side
+  — a stable "was yesterday completed" has to survive across every
+  device/session, which only a job with one canonical clock can own.
+  RLS: only a group's owner/members can read its streak row; no client
+  write policy at all (only the security-definer function writes).
+- **This window (24h calendar-day) is intentionally decoupled from the
+  2h visibility window above** — an instant can drop out of widget/feed
+  visibility after 2h while still counting toward that day's streak for
+  the next ~22 hours. Documented in both `FriendInstantsSyncService`'s
+  and `GroupStreak`'s doc comments so this doesn't look like a bug later.
+- Client: `GroupRepository.fetchStreaks(groupIDs:)` (batched), embedded
+  into `GroupWithMembers.streak` by `fetchMyGroupsWithMembers()`. The
+  `group_streaks.last_completed_date` column (plain SQL `date`) is
+  deliberately *not* decoded into the Swift model — the client never
+  needs it, and a `date` column needs a separate non-ISO8601 decoding
+  strategy the rest of the schema doesn't use; the repository selects
+  only `group_id, current_streak`. 🔥 badges shown on `GroupsView` rows
+  and the new widget cards in `WidgetSetupView`.
+
+**Not yet done:** migration `00012` needs the usual manual push via the
+Supabase SQL Editor; confirm the project's `pg_cron` extension is
+enabled first (Dashboard → Database → Extensions) — same kind of per-
+project provisioning gap `00005`'s pg_net note already flags for
+`supabase_functions`. Everything in this entry is unverified against the
+live project/a real device — verify the 2h window and the streak
+function with the session's usual curl-scripted-timestamps approach, and
+the grid/carousel/Memories/widget-card UI on a real device via Xcode's
+Run button (not `xcodebuild`), per the standing rules elsewhere in this
+doc.
+
+### 2026-09-27 — Profile moves off the tab bar; Memories becomes Profile's default view
+
+Same-day follow-up, confirmed via AskUserQuestion before building (three
+short decisions: where the new profile button lives, which tab stays
+selected on launch, and what "default" means inside Profile):
+
+- **Profile is no longer a tab.** `MainTabView` is down to two tabs
+  (Friends, Capture — Capture still selected on launch, unchanged). A
+  small top-right button on `FriendsView` (the Instants grid — the
+  closest thing this app has to Locket's home screen) opens `ProfileView`
+  as a `.sheet` with its own `NavigationStack`, matching Locket's "BG"
+  circular avatar button. New `Instants/Support/AppTabRouter.swift` (an
+  `@Observable` holding `AppTab` selection, injected via `.environment`
+  from `MainTabView`) exists solely so a screen that isn't the tab bar —
+  see below — can still switch tabs programmatically.
+- **`MemoriesView`/`MemoriesViewModel` no longer exist as separate
+  files** — merged directly into `ProfileView`/`ProfileViewModel`. Opening
+  Profile now defaults to a **Calendar** segment (the old Memories
+  content: monthly grid + 🔥 streak badges) with an **Activity** segment
+  (the pre-existing current-photo-card + "Seen by"/reactions + flat
+  History list) one tap away via a segmented control — nothing from the
+  old Activity view was removed, it just isn't the default anymore.
+  `ProfileViewModel.load()` now fetches `groupStreaks` alongside
+  `instants` in the same parallel `async let` block Memories used to run
+  on its own, so the two screens no longer double-fetch the same data.
+- **Capture's "History" chip changed meaning.** It used to show the
+  signed-in user's own instant count and link to Memories. Now that
+  Memories lives inside Profile (no longer a natural link target from
+  Capture), it shows **the count of friends with a current instant**
+  (last 2h — the same `FriendInstantsSyncService.visibilityWindow`-gated
+  set `FriendsView.postedItems` uses) and tapping it switches to the
+  Friends tab via `AppTabRouter` instead of pushing a screen. Known gap:
+  this count only refreshes on this screen's own `.task`/`Instants
+  ChangeSignal`, not live — a friend posting while you're sitting on
+  Capture won't bump it until you leave and come back (no different from
+  every other pre-Phase-6 freshness gap in this app).
+
+**Not yet verified:** real-device check that the sheet presentation,
+segmented control, and tab-switch-from-Capture all feel right — same
+"build from Xcode's Run button, not xcodebuild" standing rule as always.
+
+**Correction, same day:** the above navigation change was wrong — the
+user's actual intent was Calendar / Capture / Social as three real
+*tabs* (Profile staying corner-only, as built), not Calendar folded
+inside a Profile sheet. Reworked immediately after, confirmed via a
+second AskUserQuestion round:
+
+- **`MainTabView` is now three tabs, in this order:** Calendar, Capture
+  (still launch-selected), Social. `AppTab` gained `.calendar`/`.social`
+  cases (renamed from `.friends`).
+- **New `Instants/Features/Calendar/CalendarView.swift` +
+  `CalendarViewModel.swift`** — this *is* what the corrected-then-wrong
+  entry above called "Profile's Calendar segment": monthly grid (default)
+  / Activity segment (current photo + Seen-by/reactions + flat History),
+  now promoted to its own tab instead of living behind the corner button.
+- **`ProfileView` rewritten again** — no longer owns any calendar/
+  activity content at all. It's now genuinely just the Locket-style
+  account sheet the user pointed at directly (a real Locket profile-
+  sheet screenshot): avatar/name/mood header, friend count + invite row,
+  a **"Widgets" card grid** (moved here from `WidgetSetupView` — one
+  card per group, "Create" for a new one, reusing `GroupsViewModel`/
+  `GroupDetailView` unchanged), then a General section (Edit profile,
+  Blocked users, Widget sync status) and About/Sign-out/Delete — this is
+  `SettingsView`'s entire former content, inlined. **`SettingsView.swift`
+  no longer exists** — fully absorbed into `ProfileView`.
+- **`WidgetSetupView` trimmed** — lost the Widgets card grid (now on
+  Profile) and `GroupsViewModel`; kept the "how to add the widget"
+  instructions, per-friend sync status, and manual "Sync Now" — reached
+  from Profile's General section as "Widget sync status," a
+  troubleshooting screen now rather than where you'd go to manage
+  audiences.
+- `FriendsView` (the Social tab's screen) is unchanged in content
+  (Instants grid / Friends manage / Groups segments, the corner avatar
+  button opening `ProfileView` as a sheet) — only its `navigationTitle`
+  changed, "Friends" → "Social".
+- **Real feature gap, deliberately not invented:** the Locket screenshot
+  the user pointed at shows a `locket.cam/username` share link and a
+  "General" section with Notifications/Edit birthday. Neither exists in
+  this app (no shareable-profile-URL infra — see the standing "not yet
+  built" note under Friend Groups/App Store readiness — and no
+  `profiles.birthday` column or notification-preferences UI). `Profile
+  View` deliberately shows only what's real (friend count + the existing
+  `InviteFriendsButton` ShareLink, `Edit profile`/`Blocked users`/legal/
+  sign-out/delete) rather than mocking up controls that don't do
+  anything — flagged here so a future session doesn't assume they were
+  just forgotten.
+
+**Still not verified on a real device.**
+
+**Same-day follow-up:** the Calendar tab's day cells were display-only —
+tapping a day with a photo did nothing. Added `DayInstantDetailView`
+(private to `CalendarView.swift`) — a self-contained detail sheet (full
+photo, caption/date, "Seen by"/reactions via `InstantActivitySheet`,
+delete) opened by tapping any day that has an instant. Deliberately
+self-contained (its own `showingActivity`/`confirmingDelete` state)
+rather than reusing `CalendarView`'s `activityInstant`/
+`instantPendingDeletion`, since presenting a second sheet/dialog off
+state owned by a view already showing a sheet is fragile — this way the
+detail sheet's own state drives its own child sheet/dialog, no stacking
+surprises.
+
+### 2026-09-28 — Profile button on every tab, local streak-ending reminders
+
+**Corner profile button is now on all three tabs**, not just Social —
+the user changed their mind on this specifically. Extracted the
+button+avatar+sheet logic into `Instants/Components/
+ProfileCornerButton.swift` (was inline in `FriendsView`) and added the
+same `ToolbarItem(placement: .topBarTrailing)` to `CalendarView` and
+`CaptureView` too (hidden along with the rest of Capture's nav bar
+during photo review, via its existing `toolbarVisibility` logic — no
+new special-casing needed there). Each instance independently fetches
+`ownProfile` — three redundant `fetchOwnProfile()` calls instead of one
+shared cache, an accepted tradeoff matching this app's existing "each
+screen owns its own load" pattern rather than introducing shared state
+for a cheap, rarely-changing read.
+
+**Fixed a real bug while doing this:** the avatar looked like it had
+side padding inside its circle. Root cause: the corner `Button` never
+had `.buttonStyle(.plain)`, so it was picking up the default button
+style's own padding/backdrop around the label in a toolbar context —
+not a padding value anywhere in `AvatarView` itself (which already
+fills its frame edge-to-edge via `.scaledToFill()` + `.clipShape
+(Circle())`, no bug there). Fixed by adding `.buttonStyle(.plain)`,
+matching how every other custom-shaped button in this app is already
+built.
+
+**Local streak-ending reminders.** New `Instants/Support/
+StreakReminderScheduler.swift`, called from `CalendarViewModel.load()`
+after streaks/instants are freshly fetched. If the signed-in user is in
+a group with `currentStreak > 0` and hasn't posted anything yet in
+*today's UTC calendar day* (the same window `evaluate_group_streaks()`
+checks — see migration `00012`), it schedules a **local**
+`UNUserNotificationCenter` notification 3 hours before the streak cron
+evaluates (21:00 UTC, cron runs 00:05 UTC) reminding them to send an
+instant. Deliberately local, not server/push-driven: real push needs
+the paid Apple Developer Program account (APNs entitlement, see "Apple
+Developer Account Timing" above), which doesn't exist yet, but local
+notifications need no entitlement or paid account at all — this ships
+today. **Real, inherent limitation, not a bug to fix later:** a local
+notification can only know about *this device's own* missing post —
+there's no way to locally warn "your friend Bob hasn't posted yet,"
+since that's someone else's action on someone else's device; a true
+"whole group is at risk" reminder would need the same server-side push
+infrastructure Phase 6 is already blocked on. Every call to
+`reschedule()` first clears any previously-scheduled reminder, so it's
+safe (and cheap) to call on every load rather than tracking whether
+anything actually changed.
+
+**Not yet done:** notification permission is requested lazily on first
+`CalendarView` load rather than during onboarding — fine functionally
+(the system just silently no-ops the schedule call if permission was
+denied), but a more deliberate ask-at-the-right-moment placement in
+onboarding would convert better. Flagged as a polish item, not a bug.
+
+**Same-day polish batch**, all four proposed by the model when asked
+"what's still off / what would you add" and confirmed by the user:
+
+1. **Visibility countdown on the current instant.** `FriendInstantsSync
+   Service.visibilityWindow` (2h) is now `public`, and `CalendarView`'s
+   `currentCard` shows "Friends can see this for Xh Ym more" (or "No
+   longer visible to friends" past the window), live-updating once a
+   minute via `TimelineView`. Closes a real gap: nothing previously told
+   the poster their own "moment" had an expiry, even though friends'
+   widgets/feed already enforced one.
+2. **Tapping the streak reminder jumps to Capture.** `AppTabRouter`
+   became a real singleton (`.shared`, not just a `MainTabView`-owned
+   `@State`) specifically so `AppDelegate` — which lives outside the
+   SwiftUI hierarchy — can reach it. `AppDelegate` now conforms to
+   `UNUserNotificationCenterDelegate`: `didReceive` checks the tapped
+   notification's identifier against `StreakReminderScheduler.identifier`
+   (made `public` for this) and sets `AppTabRouter.shared.selection =
+   .capture`; `willPresent` was also added so the reminder actually
+   shows a banner if it fires while the app is foregrounded (iOS's
+   default is to swallow it silently otherwise).
+3. **Streak-increase haptic + number animation.** `CalendarViewModel`
+   now tracks the previous load's per-group streak counts and bumps a
+   `streakIncreaseTrigger` counter when any group's streak is strictly
+   higher than last time — guarded against firing on the very first load
+   (where every already-existing streak would otherwise look like a
+   fresh increase). `CalendarView` wires that counter to `.sensoryFeed
+   back(.success, trigger:)` for the haptic, and each streak badge's
+   number gets `.contentTransition(.numericText())` + `.animation
+   (.bouncy, value:)` for a visible count-up instead of an instant swap.
+4. **Clearer capture-screen chip wording.** "N friends active" → "N
+   friends posted" — "active" read like "currently online," which isn't
+   what a 2h-post-window count means.
+
+**Real bug found via a device screenshot the same day, still not
+correctly fixed — read before touching this screen again:** the photo
+review/send screen (`CaptureView.reviewOverlay`) has visible overflow
+at the bottom edge — another app's content bleeding through below the
+Send/Retake row. Suspected (never confirmed) root cause: the new
+`.toolbar { }` content (`ProfileCornerButton`, from this same batch)
+interfering with the existing `.toolbarVisibility(.hidden, for:
+.tabBar)` during review.
+
+First attempted fix — **made it worse, reverted the same session**:
+adding an explicit `.ignoresSafeArea(.all, edges: .all)` on the whole
+`ZStack` during review, stacked on top of `reviewOverlay`'s existing
+`Image(...).ignoresSafeArea()` + `.safeAreaInset(edge: .bottom)`
+caption bar. Likely explanation: `.safeAreaInset` computes its inset
+against the nearest enclosing safe-area boundary — making the *parent*
+container also ignore the safe area removes the reference frame that
+inset needs, which plausibly pushed the caption bar layout further off
+than before rather than fixing anything. **Lesson: don't add
+`.ignoresSafeArea()` on a container that hosts a child already using
+`.safeAreaInset` for the same edge — they fight each other.**
+
+**Second fix — a real architectural change, proposed by the user, not
+another layering patch:** confirmed with the user this happened every
+single time, always at the same spot (bottom edge). Rather than keep
+patching the full-bleed-photo-plus-safeAreaInset-bar layering, the
+review screen was rebuilt to not need that layering at all: the
+captured photo is now shown **contained and centered** — the same
+squared-off, padded layout `captureLayout`'s live camera preview
+already uses successfully (aspect ratio matching what the widget
+actually renders, per the user's own suggestion) — instead of full-
+bleed behind a bottom bar. `reviewOverlay`/`reviewCaptionBar` (renamed
+`reviewControls`) are now a plain `VStack`, no `.ignoresSafeArea()`,
+no `.safeAreaInset`. Since nothing on this screen opts out of the safe
+area anymore, `.navigationBarBackButtonHidden` and both
+`.toolbarVisibility(.hidden, ...)` calls (nav bar and tab bar) were
+removed entirely too — chrome just stays visible during review like any
+other screen, removing the exact toolbar/tab-bar-visibility machinery
+that was the original suspected cause, not just working around it.
+Locket's own camera screen (see the reference screenshots from
+2026-09-27) keeps its bottom nav bar visible during capture too, so
+this also happens to match the reference more closely.
+
+**Still not verified on a real device** — this is a more structural fix
+than the two prior attempts and much more likely to be right (it
+removes the suspected mechanism rather than fighting it), but "more
+likely right" isn't "confirmed" until it's actually seen working on the
+device that reported the bug.
+
+**Third pass, same day — a real bug from the contained-square rebuild
+above, plus the visual/fun polish the user actually asked for.**
+Confirmed via device testing: the square-preview rebuild fixed the
+overflow, but introduced a genuine regression — with no scroll
+container, nothing pushed the caption `TextField` above the keyboard,
+so typing a caption left the input hidden behind it. Fixed by wrapping
+`reviewOverlay` in a `ScrollView` (+ `.scrollDismissesKeyboard
+(.interactively)`) instead of a bare `VStack` — gets SwiftUI's standard
+"focused text field scrolls into view" behavior for free, same fix
+class as any keyboard-covers-input bug.
+
+Also asked for, scoped down explicitly via AskUserQuestion before
+building (both confirmed with the user, not assumed): a more fun/
+polished review-screen UI closer to reference screenshots (a native
+"Send to…"-style sheet with icon controls and a sticker/caption picker),
+and a few quick "tools." Two real scope decisions made explicit rather
+than guessed:
+- ~~Stickers are plain caption-text presets, not rendered overlays.~~
+  **Corrected minutes later, same session — the user actually meant real
+  visual stickers on the photo, not caption-text fills; the initial
+  AskUserQuestion answer was misread/miscommunicated.** See the
+  "Fourth pass" entry immediately below for what actually shipped.
+- **First three tools**: Time (`🕐 2:35 PM`, a plain `DateFormatter`),
+  Streak (`🔥 N day streak!`, shown only when a *selected* group has
+  `currentStreak > 0` — reuses `groups`, already loaded for the group
+  picker, no extra fetch), and four fixed fun presets ("✨ Good times,"
+  "🥰 Miss you," etc.). Location/Weather/Now Playing were explicitly
+  declined for this round (permission or paid-account cost not worth it
+  here). This part of the scoping held.
+
+Visual polish, same file: Retake/Send became circular icon buttons
+(`arrow.counterclockwise` / `paperplane.fill`, matching the reference's
+icon-row language) instead of text buttons; group picker chips gained a
+small member-avatar stack (reusing the same visual language as
+`ProfileView`'s widget cards) instead of plain text, closer to the
+reference's circular-avatar audience picker **without** actually
+switching the send-time audience model from group-based to per-friend
+(a real architecture reversion that was explicitly out of scope — see
+CLAUDE.md's Friend Groups architecture).
+
+**Fourth pass, same day — corrected sticker behavior to what was
+actually asked for.** New `@State private var stickerText: String?`,
+separate from `caption`. Tapping a tool chip now sets `stickerText`
+(toggling off if tapping the already-active one), which renders as a
+pill `Button` overlaid on the photo preview itself
+(`stickerOverlay`, `.overlay(alignment: .top)` on the `Image`) —
+tapping the pill removes it. At most one sticker is active at a time.
+
+**Baked into the image's actual pixels at send time**
+(`compositeSticker(on:text:)`, using `UIGraphicsImageRenderer`) —
+deliberately the "medium effort" option from the three originally
+presented (plain caption text / baked pixels / DB-backed structured
+stickers), not the structured/re-rendered-everywhere one. This keeps
+the scope the user actually wants ("bu sayfalarla işimiz bitsin"): no
+migration, no widget/grid/calendar rendering changes, since the photo
+*is* the sticker once sent — every place that already displays an
+instant's photo just shows it, unchanged. The tradeoff, stated plainly
+so it doesn't look like an oversight later: a sent sticker can't be
+edited or removed afterward, and it isn't tappable/interactive the way
+a real structured sticker system would allow (e.g. a location sticker
+opening a map) — accepted as part of the same scoping decision.
+`compositeSticker` runs on the full-resolution captured image, before
+`send()`'s existing downscale-to-1600px step, and sizes its font
+relative to the image's own width so the sticker is correctly
+proportioned regardless of source resolution. Position/pill styling
+deliberately mirrors `stickerOverlay`'s SwiftUI preview as closely as
+UIKit text metrics allow, so what's shown in review is what a friend
+actually receives.
+
+**Still not verified on a real device — this really should be the last
+round on this screen without a fresh look first.**
+
+**Fifth pass, same day — the sticker interaction itself was still
+wrong.** The user clarified: they wanted real Instagram-Story-style
+free placement (drag anywhere on the photo), not a fixed top position,
+and the always-visible tool row was making the screen feel crowded —
+tools should live behind a button, shown only on demand (matching the
+Locket reference's "Captions" sheet).
+
+- **Tools moved behind a button.** New "Add sticker" icon button
+  (`face.smiling`, next to Retake) opens `toolSheet`, a small
+  `.sheet` with `presentationDetents([.height(240)])` — the always-on
+  horizontal row (`toolRow`/`toolChip`) is gone.
+- **Multiple, freely-draggable stickers.** `stickerText: String?` (one,
+  fixed position) replaced with `placedStickers: [PlacedSticker]`
+  (`text` + normalized `position: CGPoint`, `0...1` within the square
+  photo). Each renders as a `Text` pill positioned via `.position(x:y:)`
+  inside a `GeometryReader`, moved by a plain `DragGesture` (clamped to
+  stay within the photo), removed by tapping it. New ones from the sheet
+  land staggered near the top rather than exactly stacked.
+- **Real bug this surfaced and fixed: preview/sent-image coordinate
+  mismatch.** The photo shown during review was only a *display* square
+  crop (`.scaledToFill()` + `.aspectRatio(1, contentMode: .fit)`) of a
+  still-rectangular source `UIImage` — the actual uploaded photo kept
+  its original, non-square aspect ratio. A sticker's normalized position
+  set against the display crop would not have landed in the same place
+  once composited onto the real, differently-shaped image. Fixed at the
+  root instead of patched: new `UIImage.squareCropped()`
+  (`Instants/Components/UIImage+Resize.swift`), applied once at both
+  capture entry points (`camera.capturePhoto()` and the recents picker)
+  in `captureLayout` — `capturedImage` is a genuinely square `UIImage`
+  from that point on, so preview space and composited-image space are
+  the same coordinate space, no offset math needed.
+  `squareCropped()` draws through `UIGraphicsImageRenderer` (not a raw
+  `CGImage` crop) specifically because camera captures are frequently
+  not `imageOrientation == .up` at the pixel level — drawing respects
+  orientation automatically, a direct `cgImage.cropping(to:)` would not.
+- `compositeSticker` → `compositeStickers`, now loops `placedStickers`
+  and draws each at its normalized position scaled by the (square)
+  image's own pixel width.
+
+**Still not verified on a real device.**
+
+**Sixth pass, same day — drag-to-delete, a square live viewfinder,
+emoji stickers, and a distinct time-sticker look, all planned via
+`/plan` before building.**
+
+- **Real bug fixed while building drag-to-delete:** the dragging
+  implementation used the gesture's `value.location` directly as an
+  absolute point in the photo's coordinate space. `.local` (the
+  default) is relative to the *sticker's own* small bounds, not the
+  photo — so a sticker could only have been dragged roughly within its
+  own width/height, not freely across the whole photo. New
+  `DraggableStickerView` (a real `View` struct, not a `CaptureView`
+  method — needed its own `@State` for in-flight drag tracking) uses
+  `value.translation` (a start-relative delta, coordinate-space-
+  independent in practice) added to the sticker's last committed
+  position instead — the standard, correct pattern for a
+  `.position(_:)`-placed draggable view.
+- **Drag-to-the-X delete.** New `draggingStickerID: UUID?` drives a
+  delete target (`deleteTargetView`, a red circular "X") that fades in
+  near the bottom-center of the photo while any sticker is being
+  dragged. `DraggableStickerView` computes its distance to that same
+  fixed point every frame; dropping within ~44pt deletes it (with a
+  haptic) instead of committing a position. Tap-to-delete (the previous
+  mechanism) was kept alongside it, not replaced — the two don't
+  conflict.
+- **Square live viewfinder, not a post-hoc crop.** `captureLayout`'s
+  camera preview container gained `.aspectRatio(1, contentMode: .fit)`.
+  Since `CameraPreviewView`'s `AVCaptureVideoPreviewLayer` already used
+  `.resizeAspectFill` (confirmed by reading the file before assuming
+  this would work), constraining the container to a square was enough —
+  no AVFoundation session/output changes needed. Now what's framed
+  while shooting is what you get; `UIImage.squareCropped()` (added last
+  pass) is still applied to the captured/picked result, since the
+  sensor's raw output resolution still needs reconciling with the
+  viewfinder's displayed crop, but it's no longer a surprise.
+- **Emoji stickers.** `PlacedSticker` gained a `Kind` enum
+  (`.text`/`.time`/`.emoji`). New `emojiSheet` (20 emoji, same
+  `LazyVGrid` pattern as `Instants/Components/MoodPicker.swift`, a
+  larger/separate set from Mood's 10) — reached via an "Emoji" entry in
+  `toolSheet`. Since presenting a second `.sheet` while the first is
+  still dismissing is unreliable, opening it is deferred to
+  `toolSheet`'s own `onDismiss` via a bridging flag
+  (`openEmojiSheetAfterDismiss`). Emoji stickers render as a large
+  plain emoji with **no** pill background (`stickerContent`'s `.emoji`
+  case / `drawEmojiSticker`), unlike text/streak/fun-preset stickers.
+- **Time sticker redesigned.** No longer shares the generic text pill
+  style ("dandik" — cheap-looking — per direct feedback). `.time` gets
+  its own rendering path, both in the SwiftUI preview
+  (`stickerContent`'s `.time` case) and in the baked-image compositor
+  (`drawTimeSticker`): bigger, bold, `monospacedDigit()` digits on a
+  rounded card with a subtle `Theme.flash`-colored stroke, closer to
+  Instagram's own digital-clock sticker.
+
+**Still not verified on a real device — this is now the sixth
+consecutive round on this one screen without confirmed device
+verification. Strongly recommend an actual test pass before any further
+changes here.**
+
+**Seventh pass, same day — layout, not stickers this time.**
+`captureLayout` (the live camera screen) had the square viewfinder
+pinned right under the nav bar and a single `Spacer()` shoving the
+recents stack/shutter/active-friends badge all the way to the bottom —
+looked lopsided on a real device. Restructured to `VStack(spacing: 0) {
+Spacer(); <viewfinder+recents+shutter+badge as one VStack>; Spacer() }`
+— two equal spacers now center that whole group vertically instead of
+top/bottom-pinning its pieces separately.
+
+### 2026-09-28 — Paid Apple Developer Program membership activated; Sign in with Apple and Push/APNs turned on
+
+**What:** the paid Program membership (see "Apple Developer Account
+Timing") was purchased today, closing out the two features that had
+been coded-but-inert since Phase 2/6. Team ID stayed the same
+(`3H3C93V5CH`) — the existing personal team was upgraded in place, not
+replaced, so `Config/Shared.xcconfig` needed no change.
+
+1. **`Instants.entitlements`** — `com.apple.developer.applesignin` and
+   `aps-environment` (both previously commented out with the exact keys
+   to restore, per Phase 5/6's own notes) re-added.
+2. **Xcode's cached account status was briefly stale** — Signing &
+   Capabilities kept showing "Berke Gençkaya (**Personal Team**)" even
+   after the paid upgrade, because Xcode caches membership status
+   locally. Fixed by signing out and back in under Settings → Accounts,
+   which re-fetched the real (paid) status from Apple. Worth remembering
+   for next time: a paid-account purchase doesn't show up in Xcode
+   immediately, and the fix isn't "wait," it's "re-authenticate."
+3. **Sign in with Apple, once entitlements + capability were in place,
+   failed with `provider is not enabled`** — a Supabase-side gate, not
+   an Apple one (same failure class as Phase 2's `anonymous_provider_
+   disabled`). Fixed by enabling the Apple provider under Supabase
+   Dashboard → Authentication → Providers, with the app's real bundle ID
+   (`com.berkegenckaya.instants`) added to Authorized Client IDs.
+4. **Then failed again with `Unacceptable audience in id_token``** —
+   the `aud` claim in Apple's real ID token (which is always the
+   requesting app's bundle ID for native Sign in with Apple; confirmed
+   nothing in `AuthService.swift` overrides this) didn't match what was
+   actually saved in Supabase's Authorized Client IDs field yet — turned
+   out to be a save/typo issue on that field, not a code or entitlement
+   problem. Fixed by re-entering `com.berkegenckaya.instants` exactly
+   and saving. **Verified working end-to-end on the real device
+   afterward** — this closes out Phase 2's one remaining gap.
+5. **Push/APNs turn-on** followed the exact steps already written down
+   in the Phase 6 changelog entry, run for the first time today:
+   - Generated an APNs Auth Key (.p8) in App Store Connect (Key ID
+     `FYJFG3Q2P9`; Team ID is the same `3H3C93V5CH` as everywhere else).
+   - **The local checkout had never been through `supabase link`** —
+     this environment had no stored project ref (see Phase 6's original
+     note: "no CLI link to the user's account in this environment").
+     First `supabase link --project-ref zhtwnwshwnbvawztmyja` attempt
+     failed with `Your account does not have the necessary privileges`
+     — the Supabase CLI was logged into a *different* Supabase account
+     than the one that owns this project. Fixed with `supabase logout` +
+     `supabase login`, signing in as the correct account, then link
+     succeeded.
+   - `supabase secrets set APNS_KEY_ID=... APNS_TEAM_ID=... APNS_AUTH_KEY=...`
+     and `supabase functions deploy notify-friends --no-verify-jwt`, both
+     exactly as documented.
+   - Rebuilt from Xcode's Run button onto the real device (per the
+     standing rule — entitlements are involved) so `aps-environment`
+     actually got signed in.
+6. **Verification approach:** rather than a second real device (only one
+   was available), a second test account (`devtest1`) was created via
+   the Simulator, friended from the real device, and a photo was posted
+   from the real device. Confirmed via Supabase's Function Logs that
+   `notify-friends` was invoked and returned `200` with a ~2.8 second
+   execution time (consistent with actually signing a JWT and calling
+   Apple's APNs endpoint, not the near-instant `not_configured` early
+   return path), and via a direct `device_tokens` table query that real
+   tokens exist in the `development` environment, one registered
+   minutes before the post. **This confirms the send-side of the
+   pipeline (secrets → JWT → APNs call) is genuinely live** — it does
+   not by itself confirm delivery to a friend's widget, since **the
+   Simulator cannot receive real APNs pushes at all** (its device token
+   is fabricated locally, not registered with Apple's push service) —
+   see the note added to "Apple Developer Account Timing" above.
+
+**Not yet done / known gap:** the full "friend's widget updates without
+opening the app" confirmation needs a **second real device** — tracked
+as the reason Build Phase Checklist item 6 stays `[~]` rather than
+`[x]`. Everything else Phase 6 needed (secrets, deploy, entitlement,
+real APNs traffic) is confirmed working today.
+
+### 2026-09-29 — Bug-fix + notification-expansion batch, from real usage/testing feedback
+
+Seven items collected by the user actually using the app, worked
+through one by one (each scoped via a targeted codebase investigation
+before being touched, not assumed) rather than as a new feature build.
+
+1. **Friend-request/accepted notification staleness, fixed.** Tapping
+   either push opened Social but the request/new friend didn't show —
+   `FriendsView` is a persistent tab root, so its `.task { loadAll() }`
+   only ever ran once per session, and nothing routed the tap to the
+   `manageTab` sub-segment where Requests actually lives. Fixed with a
+   new `FriendshipChangeSignal` (InstantsKit, exact mirror of the
+   existing `InstantsChangeSignal` — bumped from `AppDelegate.
+   didReceiveRemoteNotification` for these two push types, since the
+   change happened on ANOTHER device and this device has no local
+   repository call to hang a refresh off), a new `AppTabRouter.
+   pendingSocialSubTab` consumed once by `FriendsView` to land directly
+   on Requests, and `.refreshable` added to `manageTab` (it never had
+   one, unlike the Instants sub-tab).
+2. **Reaction notification, added.** `instant_reactions` had no
+   notification at all. New migration `00014_notify_reactions.sql`
+   (INSERT-only trigger — an emoji *change* goes through UPDATE and is
+   deliberately not wired, to avoid re-notifying the poster every time
+   a reactor swaps emoji) + `handleReaction` in `notify-friends`.
+3. **Widget tap-to-advance, fixed.** Home screen used to walk a flat
+   +1 index into "waiting for X" placeholders; lock screen searched for
+   the next photo but, when the shown member was the *only* one with a
+   photo, wrapped back to the same index — a same-index writeback, a
+   visible no-op tap. Now: `AdvanceGroupStackIntent` always skips
+   photo-less members (the `skipEmpty` parameter is gone, home and lock
+   screen behave the same way), and when fewer than 2 members have a
+   photo, `InstantWidgetView` renders a `Link` to a new
+   `WidgetDeepLink.capture` URL instead of the advance-intent `Button`
+   — `AppIntent.openAppWhenRun` has to be a static `Bool`, so "open the
+   app when there's nowhere else to go" has to be decided at render
+   time, not inside `perform()`. New `CFBundleURLTypes` (`instants://`)
+   in Info.plist + `.onOpenURL` in `InstantsApp.swift` — neither existed
+   before this.
+4. **Widget attribution, added.** The single/small tile showed a photo
+   with no name anywhere on it (medium multi-member and lock-screen
+   rectangular already had one). Added an always-present name line
+   above the existing (only-when-present) caption line in
+   `stackedPhotoContent`'s gradient overlay — `friend.displayName ??
+   friend.username` was already cached, no new plumbing. Left
+   `accessoryCircular` alone — genuinely too small for text without
+   obscuring the photo, the entire point of that accessory.
+5. **Reaction send/upsert logic — checked, no bug found.** Composite
+   PK + `onConflict` upsert already correctly handles "one reaction per
+   user, replace on change"; `InstantViewerView`'s per-page
+   `.task(id: selection)` already resets state correctly across the
+   carousel. The only real gap was the missing notification (item 2).
+6. **New notifications, added, all confirmed with the user first:**
+   - **Local "your Instant just expired" reminder** — new
+     `InstantExpiryReminderScheduler` (mirrors `StreakReminderScheduler`'s
+     shape), scheduled directly from `InstantRepository.postInstant()`
+     at post time (`createdAt + visibilityWindow`), not recomputed
+     later — posting is the one moment that timestamp is known for free.
+   - **Group streak at risk because of someone else** — new daily
+     20:00 UTC cron (`00015_group_streak_risk.sql`, `notify_groups_
+     at_risk()`), one hour before `StreakReminderScheduler`'s own
+     21:00 UTC local reminder on purpose (broader group-wide heads-up
+     first, sharper personal nudge second) — pushes the **whole
+     group** (owner + every member), not just whoever hasn't posted,
+     per the user's explicit choice.
+   - **Streak broken / milestone (7/30/100 days)** — `evaluate_group_
+     streaks()` (`00016_group_streak_broken_and_milestone.sql`)
+     restructured to capture `old_streak`/`new_streak` as real
+     variables per group (it previously only ever wrote the new value
+     inline, with nothing to compare against), firing a
+     `group_streak_broken` or `group_streak_milestone` push to the
+     whole group off the same existing daily cron — no second job.
+   - All three new push types, plus `reaction`, route `AppDelegate`'s
+     notification tap to the Calendar tab (streak badges + reactions
+     both live there); the local expiry reminder routes to Capture,
+     matching the streak reminder's own routing.
+7. **Calendar hid same-day instants after a newer post — found by the
+   user while testing, fixed.** `CalendarViewModel.instantsByDay` was
+   already correctly grouped as `[Date: [Instant]]` (nothing lost at
+   the data layer) — the bug was `CalendarView`'s `dayCell` picking only
+   `.first` (the newest) for both the thumbnail and what tapping opens,
+   with `DayInstantDetailView` typed for a single `Instant`. Matters
+   more now that posting every ~2h is the expected pattern (item 6's
+   own reminder encourages it). Fixed: `selectedDaySelection` now
+   carries the day's full instant array (via a small `Identifiable`
+   `DaySelection` wrapper, so `.sheet(item:)` still works), a small
+   "+N" badge on the day cell hints there's more than one, and
+   `DayInstantDetailView` pages through all of a day's instants with a
+   `TabView(.page)`, each independently viewable/deletable.
+
+**Verification status:** `InstantsKit` (`swift build`) and the
+`Instants` app target (`xcodebuild`, Simulator, ad-hoc signing) both
+compile clean with all of the above. The `InstantsWidgetExtension`
+target could **not** be verified the same way this session — CLI
+`xcodebuild` failed on an unrelated third-party dependency (`swift-
+clocks`'s `Clocks` module failing to resolve `ConcurrencyExtras`/
+`IssueReporting`, reproducible even pinned to one Simulator/arch),
+which is a dependency-graph/DerivedData issue, not a compile error in
+`AdvanceGroupStackIntent.swift`/`InstantTimelineProvider.swift`/
+`InstantWidgetView.swift` themselves (manually re-read in full instead).
+**Build the widget from Xcode's own Run button before trusting Fix
+3/4 further** — consistent with this project's standing rule, and the
+first real check this session couldn't complete itself.
+`supabase/functions/notify-friends/index.ts`'s `deno check` is
+similarly untrustworthy **right now** for an unrelated reason: it fails
+with the same `"not assignable to type never"` pattern even on the
+version of the file that already existed, unedited, at the start of
+this session — an environmental/`npm:@supabase/supabase-js@2` version-
+resolution issue, not a regression from this batch's handler additions
+(`handleReaction`/`handleStreakRisk`/`handleStreakBroken`/
+`handleStreakMilestone`). Verified by syntax only (`deno fmt --check`
+parses the file cleanly); the actual logic needs the session's usual
+curl-scripted-fixture verification once `deno check` (or a fresh `deno`
+install) is working again, and the three new migrations
+(`00014`/`00015`/`00016`) still need their usual manual push via the
+Supabase SQL Editor before any of this is live.
+
+### 2026-09-29 — Real-world signal: friend's widget doesn't refresh until the app is opened
+
+First genuine field report on Phase 6 push-driven freshness, from real
+usage rather than scripted testing: a friend (Erkan) posted an instant,
+and it did **not** appear on the user's home-screen widget until the
+user opened the app — at which point it showed up immediately (the
+app's own foreground sync path, unaffected by any of this).
+
+**Reviewed the code path end to end, found no bug:** `notify-friends`'s
+`handleNewInstant` sends the correct combined payload (`content-
+available: 1` + `alert`, Apple's documented pattern for "visible banner
++ silent refresh in one push"); `AppDelegate.didReceiveRemoteNotification`
+correctly calls `FriendInstantsSyncService.shared.sync()` then
+`WidgetCenter.shared.reloadAllTimelines()`; `UIBackgroundModes` in
+`Info.plist` correctly declares `remote-notification`. Nothing here
+looks different from Phase 6's original, already-reviewed
+implementation.
+
+**Conclusion: this is the real-device confirmation Phase 6 always
+said was missing, not a new bug** — see "Apple Developer Account
+Timing" and the 2026-09-28 changelog entry, which explicitly flagged
+that only the *send* side (secrets → JWT → APNs call, confirmed via
+Supabase Function Logs returning 200 in ~2.8s) had been verified, never
+actual delivery to a friend's widget without opening the app. This
+report is that gap surfacing in the wild. **Root cause is an inherent
+iOS platform behavior, not something fixable in this app's code:** a
+`content-available` (silent/background) push is explicitly
+best-effort by Apple's own design — the OS decides whether to actually
+wake the app in the background based on Background App Refresh being
+enabled, Low Power Mode being off, and a per-app "budget" the system
+adapts over time based on how often a silent push from this app has
+historically led to something the user cared about. None of that is
+something server or client code can force. This is exactly why
+`InstantTimelineProvider` already carries a 30-minute periodic reload
+policy as a fallback (see "Update flow" above) — the fix for this class
+of gap already exists, it just means "immediate" isn't guaranteed the
+way the visible-banner half of the same push is.
+
+**Practical checklist for the next time this is investigated** (not
+yet run down further this session — the user deferred deeper diagnosis
+this time):
+- Confirm Background App Refresh is ON for the app in Settings on the
+  *receiving* device (Erkan's, in this report) — if off, the silent
+  push is never delivered, full stop, independent of any app code.
+- Confirm Low Power Mode is off on the receiving device — it disables
+  background fetch/silent-push delivery entirely.
+- Check Supabase Function Logs for the specific `notify-friends`
+  invocation tied to that post, to confirm the push was actually
+  *sent* (separates a send-side problem from a delivery-side one) —
+  deferred this time, worth doing on the next occurrence.
+- A freshly-registered device token (Push only went live 2026-09-28)
+  may also just need more real-world silent-push deliveries before iOS
+  "trusts" this app enough to wake it promptly — this isn't something
+  to engineer around, just a real characteristic of the platform.
+
+**Not a reason to flip Build Phase Checklist item 6 to `[x]`** — if
+anything this is the first real evidence that "friend's widget updates
+without opening the app" is *not yet* reliably happening, so it stays
+`[~]` with this now-documented as the concrete open question, rather
+than an abstract "hasn't been tested with two devices yet" one.
+
+**Follow-up, same day — a second, real bug in the same report, fixed.**
+The user clarified further: even after opening the app (so the cache is
+definitely fresh), Erkan's *newest* post did not show up front on the
+widget — it had to be tapped through to reach, and a second new post
+from Erkan would need tapping through again. **This is unrelated to
+push delivery** — it's a real client-side bug in which stack position
+the widget defaults to.
+
+Root cause: `AppGroupStore.stackIndex(forGroupID:)` — "which member is
+currently front-facing" — is *only* ever advanced by
+`AdvanceGroupStackIntent` on a tap. `FriendInstantsSyncService.sync()`
+(the thing both a push and a manual app-open trigger) wrote fresh
+`FriendInstant` data every time but never touched the stack index, so
+the widget kept showing whichever member the user had last manually
+cycled to (defaulting to index 0 — the first member in the group's
+own, fixed member order — for anyone who'd never tapped at all),
+regardless of who had actually posted most recently. A friend's brand-
+new photo was sitting correctly in the App Group cache the whole
+time; the widget just wasn't pointed at it.
+
+**Fixed in `FriendInstantsSyncService.sync()`**
+(`InstantsKit/Sources/InstantsKit/Support/FriendInstantsSyncService.swift`):
+before overwriting the cache, it now snapshots each friend's
+previously-cached instant id, diffs that against the newly-fetched
+results to find friends whose instant id genuinely changed (a new
+post since the last sync — not "same photo, synced again," which must
+*not* reset anyone's browsing position), then — after
+`saveFriendInstants`/`syncGroups` have written the fresh cache — calls
+a new `resetStackIndexesForNewPosts`. For every group containing at
+least one of those newly-posted friends, it points that group's
+`stackIndex` at whichever of them posted most recently (if several
+posted between syncs), leaving groups with no new post in them
+untouched so an unrelated sync doesn't undo someone's manual browsing
+elsewhere. This makes "the most recently posted instant always
+surfaces on top" hold for every sync path (push-driven, manual Sync
+Now, app-launch, and the widget's 30-min periodic reload all funnel
+through this same `sync()`), not just a one-off special case.
+
+**Verification status:** `swift build` on `InstantsKit` compiles
+clean. **Not yet verified on a real device** — needs the same kind of
+two-account real-post test as the original report (have a friend post
+twice in a row and confirm the widget shows the second post front-and-
+center without any tap) before trusting this further, per this
+project's standing rule on widget changes.
+
+### 2026-09-30 — Five more real-world reports, verified then fixed
+
+User relayed five more pieces of tester feedback and asked to **verify
+each before fixing anything** — done via direct code reading plus one
+live curl-scripted test against the production Supabase project (no
+service-role key involved — three real anonymous accounts, exactly the
+established pattern). Findings and fixes:
+
+1. **"Widget doesn't update when an instant expires without opening the
+   app" — confirmed real bug, fixed.** Neither `InstantWidgetView` nor
+   `WidgetStack` ever re-checked `FriendInstantsSyncService
+   .visibilityWindow` at render time — they only checked whether a photo
+   was cached, so a stale photo kept rendering as "current" indefinitely
+   past its real 2h window whenever a sync (push or app-open) was
+   missed or delayed. Fixed with `WidgetStack.expireIfStale` in
+   `InstantTimelineProvider.swift` — a pure, local, no-network check
+   applied in `members(of:)`: if the cached instant's `createdAt` is
+   past the window, its `cachedImageFileName` is cleared before the rest
+   of the view logic ever sees it, so it correctly falls back to the
+   "waiting for their next instant" state instead of showing a stale
+   photo. This holds regardless of whether a sync has actually run
+   recently — it doesn't depend on the push-reliability question from
+   the entry above at all.
+2. **"App loads slowly" — confirmed real bug, fixed.** Two genuine
+   sequential-network-call bottlenecks, found by reading (not
+   profiling) the sync/load paths:
+   - `GroupRepository.fetchMyGroupsWithMembers()` fetched each group's
+     members one at a time in a `for` loop — N groups meant N
+     back-to-back round trips before returning anything. Now uses a
+     `TaskGroup` to fetch all of them concurrently.
+   - `FriendInstantsSyncService.sync()` downloaded each friend's photo
+     one at a time in a `for` loop — same shape of bug, same fix (a
+     `TaskGroup`), same "N friends = N sequential round trips before
+     finishing" symptom. A cache hit still short-circuits the download
+     immediately either way (unchanged from before).
+   Both feed into Capture's `loadGroups()`/`loadActiveFriendCount()` and
+   every other screen that calls `sync()`, so this should be felt
+   broadly, not just in one screen.
+3. **"Groups feature should be checked for bugs" — checked, the core
+   mechanism is correct.** Live-verified end-to-end with three fresh
+   anonymous test accounts (poster P, in-group friend G, outside-group
+   friend O): P posted an instant shared **only** to a custom group
+   containing G (not P's default "All Friends" group) — G could read
+   the instant via RLS, O (an accepted friend, but not in that custom
+   group) could not. No privacy leak, no regression in the group-scoped
+   visibility model from `00006`/`00007`. See item 4 below for the real
+   bug this investigation did surface, in the *client* UI rather than
+   the data layer.
+4. **"Sending doesn't go to selected friends — always ends up at all
+   friends or the group" — confirmed real bug, root cause found, fixed.**
+   `CaptureView`'s audience chips (`groupPicker`) were independent
+   toggles with no exclusivity, and `loadGroups()` always pre-selects
+   the default "All Friends" group on load. Tapping a custom group chip
+   only *added* it to the selection — it never removed "All Friends,"
+   so unless a user explicitly noticed and deselected that chip, a post
+   "sent to just this group" quietly still went to every friend too via
+   the still-active default-group share. Fixed with `selectGroup(_:
+   isCurrentlySelected:)`: selecting "All Friends" now clears every
+   other selection (it already implies everyone, so combining it with a
+   narrower group was always redundant), and selecting any custom group
+   now always removes "All Friends" from the selection first — several
+   custom groups can still be combined with each other, just never with
+   the default group at the same time. Confirmed with the user this
+   (rather than switching to single-select-only, or leaving the
+   multi-select behavior and just adding a warning label) is the
+   intended fix.
+5. **"Empty-state placeholder text is stale, left over from an earlier
+   version" — confirmed, two concrete instances fixed.** `AuthView`
+   still told every user "Requires an Apple Developer account (coming
+   soon)" under the Sign in with Apple button — stale since the paid
+   account went live and Sign in with Apple was verified working on
+   2026-09-28 (see that day's changelog entry); removed entirely rather
+   than reworded, since the button needs no disclaimer now that it
+   actually works. `FriendsView`'s Instants-grid empty state said "Add a
+   friend in the Friends **section**" — stale since that tab was renamed
+   "Social" (2026-09-27/28); reworded to "Friends **tab** above,"
+   matching the segmented control's own current "Friends" label exactly
+   one level down from where this empty state renders.
+
+**Verification status:** `swift build` on `InstantsKit` and
+`xcodebuild build` on the `Instants` app target (Simulator, iPhone 17,
+ad-hoc signing) both succeed with all five fixes in place — one
+pre-existing, unrelated warning in `AppDelegate.swift`, no errors. The
+widget-target change (`InstantTimelineProvider.swift`) could not be
+exercised the same way — same known CLI/dependency-graph limitation as
+before (see the 2026-09-29 batch entry and
+[[reference_supabase_cli_gotchas]]) — build it from Xcode's own Run
+button before trusting item 1's fix further. **None of these five are
+device-verified yet** — per this project's standing rule, confirm each
+on a real device (especially item 4's new group-vs-default exclusivity,
+since it changes real send behavior) before the next TestFlight build.

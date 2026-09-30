@@ -1,115 +1,300 @@
 import SwiftUI
+import WidgetKit
 import InstantsKit
 
+/// The account/settings sheet reached via the corner avatar button on
+/// the Social tab (see `FriendsView`) — not a main tab itself anymore.
+/// Modeled on Locket's profile sheet: avatar/name header, friend count +
+/// invite, a "Widgets" card grid (one per group), and a general account
+/// section. See the 2026-09-27 changelog entry — this used to be a tab
+/// that also owned the Calendar/Activity content; that content is now
+/// its own "Calendar" tab (`CalendarView`), and this screen absorbed
+/// what used to be the separate `SettingsView`.
 struct ProfileView: View {
-    @State private var viewModel = ProfileViewModel()
-
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter
-    }()
+    @State private var profile: Profile?
+    @State private var friendCount = 0
+    @State private var groupsViewModel = GroupsViewModel()
+    @State private var showingCreateGroup = false
+    @State private var newGroupName = ""
+    @State private var showingMoodPicker = false
+    @State private var confirmingSignOut = false
+    @State private var confirmingDelete = false
+    @State private var isWorking = false
+    @State private var errorMessage: String?
 
     var body: some View {
-        GeometryReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    if let current = viewModel.current {
-                        currentCard(current)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                header
+                friendsRow
+                widgetsSection
 
-                        if !viewModel.history.isEmpty {
-                            section(title: "History") {
-                                ForEach(viewModel.history) { instant in
-                                    historyRow(instant)
-                                }
-                            }
-                        }
-                    } else if !viewModel.isLoading {
-                        emptyState
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: proxy.size.height - 40)
+                section(title: "General") {
+                    NavigationLink { EditProfileView() } label: {
+                        row { Text("Edit profile") }
                     }
-
-                    if let errorMessage = viewModel.errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                    NavigationLink { BlockedUsersView() } label: {
+                        row { Text("Blocked users") }
+                    }
+                    NavigationLink { WidgetSetupView() } label: {
+                        row { Text("Widget sync status") }
                     }
                 }
-                .padding(20)
-                .frame(minHeight: proxy.size.height, alignment: .top)
+
+                section(title: "About") {
+                    Link(destination: AppConfig.privacyPolicyURL) {
+                        row { Text("Privacy policy") }
+                    }
+                    Link(destination: AppConfig.termsURL) {
+                        row { Text("Terms of service") }
+                    }
+                    Link(destination: AppConfig.supportURL) {
+                        row { Text("Support") }
+                    }
+                }
+
+                VStack(spacing: 8) {
+                    Button("Sign out") { confirmingSignOut = true }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .foregroundStyle(Theme.bone)
+                        .background(Theme.slate)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
+
+                    Button("Delete account", role: .destructive) { confirmingDelete = true }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
             }
+            .padding(20)
         }
         .background(Theme.carbon)
-        .navigationTitle(viewModel.profile?.username ?? "Profile")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Sign Out") {
-                    Task { try? await AuthService.shared.signOut() }
-                }
-                .foregroundStyle(Theme.fog)
+        .navigationTitle(profile?.username ?? "Profile")
+        .navigationBarTitleDisplayMode(.inline)
+        .disabled(isWorking)
+        .overlay {
+            if isWorking { ProgressView().tint(Theme.bone) }
+        }
+        .task {
+            profile = try? await ProfileRepository.shared.fetchOwnProfile()
+            friendCount = (try? await FriendshipRepository.shared.fetchFriends().count) ?? 0
+        }
+        .task { await groupsViewModel.load() }
+        .sheet(isPresented: $showingCreateGroup) { createGroupSheet }
+        .sheet(isPresented: $showingMoodPicker) {
+            MoodPicker(current: profile?.moodEmoji) { emoji in
+                showingMoodPicker = false
+                Task { profile = try? await ProfileRepository.shared.updateMood(emoji) }
             }
         }
-        .task { await viewModel.load() }
-        .refreshable { await viewModel.load() }
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "bolt.circle")
-                .font(.system(size: 40))
-            Text("No instants yet")
-                .font(.headline)
-                .foregroundStyle(Theme.bone)
-            Text("Take your first photo in the Capture tab —\nit'll show up here, and on your friends' widgets.")
-                .font(.subheadline)
-                .multilineTextAlignment(.center)
+        .confirmationDialog("Sign out?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { signOut() }
+            Button("Cancel", role: .cancel) {}
         }
-        .foregroundStyle(Theme.fog)
+        .confirmationDialog(
+            "Delete your account?",
+            isPresented: $confirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete account", role: .destructive) { deleteAccount() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes your profile, photos, friends and groups. It can't be undone.")
+        }
     }
 
-    private func currentCard(_ instant: Instant) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SignedPhoto(instant: instant, viewModel: viewModel)
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
+    // MARK: - Header
 
-            HStack {
-                if let caption = instant.caption, !caption.isEmpty {
-                    Text(caption)
+    @ViewBuilder
+    private var header: some View {
+        if let profile {
+            VStack(spacing: 10) {
+                AvatarView(profile: profile, size: 72)
+                VStack(spacing: 2) {
+                    if let name = profile.displayName, !name.isEmpty {
+                        Text(name)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(Theme.bone)
+                    }
+                    Text("@\(profile.username)")
                         .font(.subheadline)
+                        .foregroundStyle(Theme.fog)
+                }
+                Button {
+                    showingMoodPicker = true
+                } label: {
+                    Group {
+                        if let mood = profile.moodEmoji, !mood.isEmpty {
+                            Text(mood).font(.system(size: 20))
+                        } else {
+                            Text("Add mood")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.fog)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 32)
+                    .background(Theme.slate)
+                    .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Mood")
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var friendsRow: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "person.2.fill")
+                Text("\(friendCount) \(friendCount == 1 ? "Friend" : "Friends")")
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.bone)
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .background(Theme.slate)
+            .clipShape(Capsule())
+
+            InviteFriendsButton()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - Widgets
+
+    /// Locket-style "one card per widget audience": the default "All
+    /// Friends" group plus any custom groups, each a tappable card that
+    /// opens membership editing.
+    private var widgetsSection: some View {
+        section(title: "Widgets") {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                ForEach(groupsViewModel.groups) { group in
+                    NavigationLink {
+                        GroupDetailView(viewModel: groupsViewModel, group: group)
+                    } label: {
+                        widgetCard(group)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    showingCreateGroup = true
+                } label: {
+                    VStack(spacing: 8) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(Theme.flash)
+                        Text("Create")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.bone)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 88)
+                    .background(Theme.slate)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.controlRadius)
+                            .stroke(Theme.line, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
+                }
+            }
+        }
+    }
+
+    private func widgetCard(_ group: GroupWithMembers) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: -8) {
+                ForEach(group.members.prefix(3)) { member in
+                    AvatarView(profile: member, size: 28)
+                        .overlay(Circle().stroke(Theme.slate, lineWidth: 2))
+                }
+                if group.members.isEmpty {
+                    Image(systemName: "person.2")
+                        .foregroundStyle(Theme.fog)
+                }
+            }
+            Text(group.group.name)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.bone)
+                .lineLimit(1)
+            HStack(spacing: 4) {
+                Text("\(group.members.count) \(group.members.count == 1 ? "friend" : "friends")")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.fog)
+                if group.streak.currentStreak > 0 {
+                    Text("🔥\(group.streak.currentStreak)")
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(Theme.bone)
                 }
-                Spacer()
-                Text(Self.dateFormatter.string(from: instant.createdAt))
-                    .font(.caption)
-                    .foregroundStyle(Theme.fog)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .frame(height: 88)
+        .background(Theme.slate)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
     }
 
-    private func historyRow(_ instant: Instant) -> some View {
-        HStack(spacing: 12) {
-            SignedPhoto(instant: instant, viewModel: viewModel)
-                .frame(width: 52, height: 52)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+    private var createGroupSheet: some View {
+        VStack(spacing: 16) {
+            Text("New widget group")
+                .font(.headline)
+                .foregroundStyle(Theme.bone)
+            TextField(
+                "",
+                text: $newGroupName,
+                prompt: Text("Group name").foregroundStyle(Theme.fog)
+            )
+            .foregroundStyle(Theme.bone)
+            .padding(12)
+            .background(Theme.carbon)
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.controlRadius)
+                    .stroke(Theme.line, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Self.dateFormatter.string(from: instant.createdAt))
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.bone)
-                if let caption = instant.caption, !caption.isEmpty {
-                    Text(caption)
-                        .font(.caption)
-                        .foregroundStyle(Theme.fog)
-                        .lineLimit(1)
+            Button("Create") {
+                Task {
+                    await groupsViewModel.createGroup(name: newGroupName)
+                    newGroupName = ""
+                    showingCreateGroup = false
                 }
             }
-            Spacer()
+            .frame(maxWidth: .infinity)
+            .frame(height: 50)
+            .foregroundStyle(Theme.carbon)
+            .background(Theme.bone)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
+            .disabled(newGroupName.trimmingCharacters(in: .whitespaces).isEmpty)
         }
-        .padding(10)
+        .padding(20)
+        .presentationDetents([.height(220)])
+        .background(Theme.slate)
+    }
+
+    // MARK: - Shared row/section shells
+
+    private func row<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack {
+            content()
+                .foregroundStyle(Theme.bone)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption)
+                .foregroundStyle(Theme.fog)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 46)
         .background(Theme.slate)
         .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
     }
@@ -124,33 +309,28 @@ struct ProfileView: View {
             }
         }
     }
-}
 
-/// Loads and displays one instant's photo from a signed URL fetched
-/// on-demand as this view appears — see `ProfileViewModel.signedURL`.
-private struct SignedPhoto: View {
-    let instant: Instant
-    let viewModel: ProfileViewModel
+    // MARK: - Account actions
 
-    @State private var url: URL?
+    private func signOut() {
+        run { try await AccountRepository.shared.signOut() }
+    }
 
-    var body: some View {
-        Group {
-            if let url {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        Theme.slate
-                    }
-                }
-            } else {
-                Theme.slate
+    private func deleteAccount() {
+        run { try await AccountRepository.shared.deleteAccount() }
+    }
+
+    private func run(_ work: @escaping () async throws -> Void) {
+        errorMessage = nil
+        isWorking = true
+        Task {
+            do {
+                try await work()
+                WidgetCenter.shared.reloadAllTimelines()
+            } catch {
+                errorMessage = error.localizedDescription
             }
-        }
-        .task {
-            url = await viewModel.signedURL(for: instant)
+            isWorking = false
         }
     }
 }

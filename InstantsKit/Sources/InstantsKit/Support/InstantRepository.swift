@@ -30,12 +30,19 @@ public final class InstantRepository: Sendable {
     /// visible as history (see `fetchMyInstants`) instead of being
     /// discarded. The widget/friend view still only ever shows the
     /// *latest visible* one per person — see `FriendInstantsSyncService`.
-    public func postInstant(imageData: Data, caption: String?, groupIDs: [UUID]) async throws {
+    @discardableResult
+    public func postInstant(imageData: Data, caption: String?, groupIDs: [UUID]) async throws -> Instant {
         guard let me = AuthService.shared.currentUserID else {
             throw ProfileRepositoryError.notSignedIn
         }
 
-        let path = "\(me.uuidString)/\(UUID().uuidString).jpg"
+        // Storage RLS policies compare the path's first folder component
+        // to `auth.uid()::text`, which Postgres always renders lowercase
+        // — but Foundation's `UUID.uuidString` always renders uppercase,
+        // regardless of the case it was parsed from. Uploading with the
+        // uppercase form silently fails every RLS check that expects
+        // lowercase, so both halves of the path are lowercased here.
+        let path = "\(me.uuidString.lowercased())/\(UUID().uuidString.lowercased()).jpg"
         _ = try await client.storage.from(Self.bucket).upload(
             path,
             data: imageData,
@@ -55,9 +62,23 @@ public final class InstantRepository: Sendable {
             .execute()
             .value
 
-        guard !groupIDs.isEmpty else { return }
-        let shares = groupIDs.map { NewSharePayload(instant_id: inserted.id, group_id: $0) }
-        _ = try await client.from("instant_shares").insert(shares).execute()
+        if !groupIDs.isEmpty {
+            let shares = groupIDs.map { NewSharePayload(instant_id: inserted.id, group_id: $0) }
+            _ = try await client.from("instant_shares").insert(shares).execute()
+        }
+
+        // See InstantsChangeSignal — lets already-visited tabs (Profile,
+        // Friends' Instants feed) notice a new instant exists instead of
+        // showing stale data until the app is relaunched.
+        await InstantsChangeSignal.shared.bump()
+
+        // Anchored at post time, not recomputed later — see
+        // InstantExpiryReminderScheduler's doc comment. A second post
+        // within the visibility window naturally replaces this.
+        await InstantExpiryReminderScheduler.requestAuthorizationIfNeeded()
+        await InstantExpiryReminderScheduler.reschedule(postedAt: inserted.createdAt)
+
+        return inserted
     }
 
     /// The signed-in user's own instants, newest first — the Profile
@@ -73,6 +94,15 @@ public final class InstantRepository: Sendable {
             .order("created_at", ascending: false)
             .execute()
             .value
+    }
+
+    /// Deletes one of the signed-in user's own instants. The row goes
+    /// first (it's what controls visibility); the Storage object removal
+    /// is best-effort cleanup.
+    public func deleteInstant(_ instant: Instant) async throws {
+        _ = try await client.from("instants").delete().eq("id", value: instant.id).execute()
+        _ = try? await client.storage.from(Self.bucket).remove(paths: [instant.storagePath])
+        await InstantsChangeSignal.shared.bump()
     }
 
     /// A short-lived signed URL for displaying one instant's photo

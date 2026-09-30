@@ -1,38 +1,35 @@
 import SwiftUI
 import InstantsKit
 
-/// The signed-in app's real navigation shell — replaced the Phase 1-6
-/// phase-tracker placeholder (`ContentView`) once every phase had a real
-/// screen to link to. Reached only via `RootView` once a session +
-/// profile both exist.
+/// The signed-in app's navigation shell: three tabs — Calendar, Capture
+/// (selected on launch), Social — matching the order the user asked
+/// for. Profile is a sheet reached from a corner button on every tab,
+/// not a tab itself (see `AppTabRouter`'s doc comment and the
+/// 2026-09-27/28 changelog entries).
 struct MainTabView: View {
+    @Bindable private var router = AppTabRouter.shared
+
     var body: some View {
-        TabView {
+        TabView(selection: $router.selection) {
             NavigationStack {
-                ProfileView()
+                CalendarView()
             }
-            .tabItem { Label("Profile", systemImage: "person.crop.circle") }
-
-            NavigationStack {
-                FriendsView()
-            }
-            .tabItem { Label("Friends", systemImage: "person.2") }
-
-            NavigationStack {
-                GroupsView()
-            }
-            .tabItem { Label("Groups", systemImage: "person.2.crop.square.stack") }
+            .tabItem { Label("Calendar", systemImage: "calendar") }
+            .tag(AppTab.calendar)
 
             NavigationStack {
                 CaptureView()
             }
             .tabItem { Label("Capture", systemImage: "camera") }
+            .tag(AppTab.capture)
 
             NavigationStack {
-                WidgetSetupView()
+                FriendsView()
             }
-            .tabItem { Label("Widget", systemImage: "square.grid.2x2") }
+            .tabItem { Label("Social", systemImage: "person.2") }
+            .tag(AppTab.social)
         }
+        .environment(router)
         .tint(Theme.bone)
         .onAppear {
             // Tab bar chrome doesn't pick up Theme automatically the way

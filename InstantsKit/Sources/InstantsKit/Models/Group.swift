@@ -41,10 +41,43 @@ public struct GroupWithMembers: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID { group.id }
     public let group: Group
     public let members: [Profile]
+    /// Defaults to a zeroed streak (never posted-together yet) for groups
+    /// with no `group_streaks` row — see `GroupRepository.fetchStreaks`.
+    public var streak: GroupStreak
 
-    public init(group: Group, members: [Profile]) {
+    public init(group: Group, members: [Profile], streak: GroupStreak? = nil) {
         self.group = group
         self.members = members
+        self.streak = streak ?? GroupStreak(groupID: group.id, currentStreak: 0)
+    }
+}
+
+/// Mirrors the `group_streaks` table — "did every member of this group
+/// post at least one instant on the same calendar day" evaluated once a
+/// day by a Supabase cron job (`public.evaluate_group_streaks()`, see
+/// migration `00012`). Deliberately not computed client-side: it needs a
+/// stable notion of "yesterday was completed" that survives across every
+/// device/session, which only a server-side job can own. See
+/// `FriendInstantsSyncService.visibilityWindow`'s doc comment for why
+/// this 24h calendar-day window is intentionally separate from the 2h
+/// widget/feed visibility window.
+/// Deliberately omits `last_completed_date` (a plain SQL `date`, not
+/// `timestamptz`) — the client never needs it, and it would need a
+/// separate non-ISO8601 date-decoding strategy just for this one column.
+/// `GroupRepository.fetchStreaks` selects only `group_id, current_streak`
+/// to match.
+public struct GroupStreak: Codable, Hashable, Sendable {
+    public let groupID: UUID
+    public var currentStreak: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case groupID = "group_id"
+        case currentStreak = "current_streak"
+    }
+
+    public init(groupID: UUID, currentStreak: Int) {
+        self.groupID = groupID
+        self.currentStreak = currentStreak
     }
 }
 

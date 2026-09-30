@@ -2,9 +2,113 @@ import SwiftUI
 import InstantsKit
 
 struct FriendsView: View {
+    private enum Tab: String, CaseIterable {
+        case instants = "Instants"
+        case friends = "Friends"
+        case groups = "Groups"
+    }
+
     @State private var viewModel = FriendsViewModel()
+    @State private var feedViewModel = FriendsFeedViewModel()
+    @State private var tab: Tab = .instants
+    @State private var friendPendingRemoval: Profile?
+    @State private var viewingIndex: Int?
+    @State private var seenIDs = AppGroupStore.seenInstantIDs()
+
+    /// Only friends with a current visible instant show up in the grid —
+    /// matches Locket, where the home grid never renders an empty tile.
+    private var postedItems: [FriendInstant] {
+        feedViewModel.items.filter { $0.instant != nil }
+    }
 
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+
+            switch tab {
+            case .instants:
+                instantsTab
+            case .friends:
+                manageTab
+            case .groups:
+                GroupsView(embedded: true)
+            }
+        }
+        .background(Theme.carbon)
+        .fullScreenCover(isPresented: Binding(
+            get: { viewingIndex != nil },
+            set: { if !$0 { viewingIndex = nil } }
+        ), onDismiss: {
+            seenIDs = AppGroupStore.seenInstantIDs()
+        }) {
+            if let index = viewingIndex {
+                InstantViewerView(items: postedItems, startIndex: index) {
+                    Task { await refreshAfterBlock() }
+                }
+            }
+        }
+        .onAppear { seenIDs = AppGroupStore.seenInstantIDs() }
+        .navigationTitle("Social")
+        .toolbar {
+            // Now on every tab's toolbar, not just this one — see
+            // `ProfileCornerButton`'s doc comment.
+            ToolbarItem(placement: .topBarTrailing) { ProfileCornerButton() }
+        }
+        .task { await viewModel.loadAll() }
+        .task(id: tab) {
+            if tab == .instants { await feedViewModel.load() }
+        }
+        // Same staleness fix as CalendarView — see InstantsChangeSignal:
+        // a friend's new instant otherwise wouldn't show here until this
+        // tab was freshly re-selected after an app relaunch.
+        .onChange(of: InstantsChangeSignal.shared.version) {
+            guard tab == .instants else { return }
+            Task { await feedViewModel.load() }
+        }
+        // Same staleness fix, for the friend graph: a friend-request/
+        // accepted push arriving on this device (bumped from AppDelegate,
+        // see FriendshipChangeSignal) otherwise wouldn't show here until
+        // this tab was freshly re-selected after a relaunch.
+        .onChange(of: FriendshipChangeSignal.shared.version) {
+            guard tab == .friends else { return }
+            Task { await viewModel.loadAll() }
+        }
+        // A friend-request/accepted notification tap sets this so the
+        // Manage/Requests segment is what's actually shown, not whichever
+        // segment Social last had selected. Consumed once, then cleared.
+        .onChange(of: AppTabRouter.shared.pendingSocialSubTab) {
+            guard let pending = AppTabRouter.shared.pendingSocialSubTab else { return }
+            if pending == .friends { tab = .friends }
+            AppTabRouter.shared.pendingSocialSubTab = nil
+        }
+        .confirmationDialog(
+            "Remove \(friendPendingRemoval?.username ?? "friend")?",
+            isPresented: Binding(
+                get: { friendPendingRemoval != nil },
+                set: { if !$0 { friendPendingRemoval = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Remove", role: .destructive) {
+                guard let friend = friendPendingRemoval else { return }
+                Task { await viewModel.removeFriend(friend) }
+                friendPendingRemoval = nil
+            }
+            Button("Cancel", role: .cancel) { friendPendingRemoval = nil }
+        } message: {
+            Text("They'll stop seeing your instants and you'll stop seeing theirs.")
+        }
+    }
+
+    // MARK: - Manage
+
+    private var manageTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 searchSection
@@ -17,7 +121,7 @@ struct FriendsView: View {
                     }
                 }
 
-                section(title: "Friends") {
+                section(title: "\(viewModel.friends.count) \(viewModel.friends.count == 1 ? "Friend" : "Friends")") {
                     if viewModel.friends.isEmpty {
                         Text("No friends yet — search a username above to add one.")
                             .font(.subheadline)
@@ -37,9 +141,7 @@ struct FriendsView: View {
             }
             .padding(20)
         }
-        .background(Theme.carbon)
-        .navigationTitle("Friends")
-        .task { await viewModel.loadAll() }
+        .refreshable { await viewModel.loadAll() }
     }
 
     private var searchSection: some View {
@@ -67,13 +169,15 @@ struct FriendsView: View {
                     }
                 }
             }
+
+            InviteFriendsButton()
         }
     }
 
     private func searchResultRow(_ profile: Profile) -> some View {
         row {
-            InitialsAvatar(username: profile.username)
-            Text(profile.username)
+            AvatarView(profile: profile)
+            UsernameWithMood(profile: profile)
                 .foregroundStyle(Theme.bone)
             Spacer()
             if viewModel.friendIDs.contains(profile.id) {
@@ -96,10 +200,14 @@ struct FriendsView: View {
 
     private func requestRow(_ request: FriendshipWithProfiles) -> some View {
         row {
-            InitialsAvatar(username: request.requester.username)
-            Text(request.requester.username)
+            AvatarView(profile: request.requester)
+            UsernameWithMood(profile: request.requester)
                 .foregroundStyle(Theme.bone)
             Spacer()
+            UserModerationMenu(profile: request.requester) {
+                Task { await refreshAfterBlock() }
+            }
+
             Button("Decline") {
                 Task { await viewModel.respond(to: request, accept: false) }
             }
@@ -116,12 +224,125 @@ struct FriendsView: View {
 
     private func friendRow(_ friend: Profile) -> some View {
         row {
-            InitialsAvatar(username: friend.username)
-            Text(friend.username)
+            AvatarView(profile: friend)
+            UsernameWithMood(profile: friend)
                 .foregroundStyle(Theme.bone)
             Spacer()
+            Button("Remove") {
+                friendPendingRemoval = friend
+            }
+            .font(.footnote)
+            .foregroundStyle(Theme.fog)
+
+            UserModerationMenu(profile: friend) {
+                Task { await refreshAfterBlock() }
+            }
         }
     }
+
+    // MARK: - Instants feed
+
+    /// Locket-style mosaic: one tile per friend with a current visible
+    /// instant (friends waiting on their first photo don't get an empty
+    /// tile — that state still exists, just in the Friends/Manage tab).
+    private let gridColumns = [GridItem(.flexible(), spacing: 3), GridItem(.flexible(), spacing: 3), GridItem(.flexible(), spacing: 3)]
+
+    private var instantsTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                if feedViewModel.isLoading && feedViewModel.items.isEmpty {
+                    Text("Loading…")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.fog)
+                        .padding(.top, 20)
+                        .padding(.horizontal, 20)
+                } else if postedItems.isEmpty {
+                    // Was "the Friends section" — stale since the tab
+                    // holding this segment was renamed "Social" and this
+                    // one is now specifically the "Friends" segment
+                    // within it (see the Tab enum above), not a
+                    // screen-level section named "Friends" anymore.
+                    Text("Add a friend in the Friends tab above to see their instants here.")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.fog)
+                        .padding(.top, 20)
+                        .padding(.horizontal, 20)
+                } else {
+                    LazyVGrid(columns: gridColumns, spacing: 3) {
+                        ForEach(Array(postedItems.enumerated()), id: \.element.id) { index, item in
+                            feedTile(item) { viewingIndex = index }
+                        }
+                    }
+                }
+
+                if let errorMessage = feedViewModel.errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 20)
+                }
+            }
+            .padding(.top, 4)
+        }
+        .refreshable { await feedViewModel.load() }
+    }
+
+    private func feedTile(_ item: FriendInstant, onTap: @escaping () -> Void) -> some View {
+        let isUnseen = item.instant.map { !seenIDs.contains($0.id) } ?? false
+        return Button(action: onTap) {
+            GeometryReader { proxy in
+                feedThumbnail(item)
+                    .frame(width: proxy.size.width, height: proxy.size.width)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.controlRadius))
+                    .overlay(alignment: .bottomLeading) {
+                        Text(item.friend.username)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.bone)
+                            .lineLimit(1)
+                            .padding(6)
+                            .background(
+                                LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0)], startPoint: .bottom, endPoint: .top)
+                            )
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if isUnseen {
+                            Circle()
+                                .fill(Theme.flash)
+                                .frame(width: 10, height: 10)
+                                .padding(6)
+                                .accessibilityLabel("New")
+                        }
+                    }
+            }
+            .aspectRatio(1, contentMode: .fit)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            UserModerationMenu(profile: item.friend, instantID: item.instant?.id) {
+                Task { await refreshAfterBlock() }
+            }
+        }
+    }
+
+    private func refreshAfterBlock() async {
+        await viewModel.loadAll()
+        await feedViewModel.load()
+    }
+
+    @ViewBuilder
+    private func feedThumbnail(_ item: FriendInstant) -> some View {
+        if let fileName = item.cachedImageFileName,
+           let data = ImageCache.data(forFileName: fileName),
+           let uiImage = UIImage(data: data) {
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFill()
+        } else {
+            Theme.slate
+        }
+    }
+
+    // MARK: - Shared row shell
 
     /// Consistent card shape (avatar + content, Slate background, rounded
     /// corners) behind every row type — search results, requests, and
