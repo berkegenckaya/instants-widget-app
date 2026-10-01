@@ -105,7 +105,7 @@ struct ProfileView: View {
             Button("Delete account", role: .destructive) { deleteAccount() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This permanently deletes your profile, photos, friends and groups. It can't be undone.")
+            Text("This permanently deletes your profile, photos, friends and groups. It can't be undone. If you signed in with Apple, you'll confirm with Apple once more.")
         }
     }
 
@@ -319,10 +319,20 @@ struct ProfileView: View {
         }
     }
 
+    /// Sign in with Apple accounts confirm with Apple once more first, so
+    /// their Apple tokens can be revoked (Guideline 5.1.1(v)); cancelling
+    /// that sheet cancels the deletion.
     private func deleteAccount() {
-        run {
-            try await AccountRepository.shared.deleteAccount()
-            OwnPhotoCache.removeAll()
+        Task {
+            var appleCode: String?
+            if AuthService.shared.isSignedInWithApple {
+                guard let code = await AppleReauthorizer().authorizationCode() else { return }
+                appleCode = code
+            }
+            run {
+                try await AccountRepository.shared.deleteAccount(appleAuthorizationCode: appleCode)
+                OwnPhotoCache.removeAll()
+            }
         }
     }
 

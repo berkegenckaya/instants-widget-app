@@ -23,6 +23,13 @@ public final class AuthService: Sendable {
         client.auth.currentSession?.user.id
     }
 
+    /// Whether the current account signed in with Apple (vs. the debug
+    /// anonymous path) — decides whether account deletion must revoke
+    /// Apple tokens first (Guideline 5.1.1(v)).
+    public var isSignedInWithApple: Bool {
+        client.auth.currentSession?.user.identities?.contains { $0.provider == "apple" } ?? false
+    }
+
     /// Production sign-in. `idToken` is the identity token from
     /// `ASAuthorizationAppleIDCredential`; `nonce` should be the raw nonce
     /// whose SHA256 hash was sent as the Apple request's nonce (replay

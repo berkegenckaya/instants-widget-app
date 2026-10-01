@@ -9,7 +9,7 @@ struct InviteFriendsButton: View {
     @State private var myUsername: String?
 
     var body: some View {
-        ShareLink(item: AppConfig.appStoreURLPlaceholder, message: Text(message)) {
+        ShareLink(item: AppConfig.appStoreURL, message: Text(message)) {
             HStack(spacing: 8) {
                 Image(systemName: "person.badge.plus")
                 Text("Invite friends")

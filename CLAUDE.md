@@ -2732,7 +2732,7 @@ ID), and the App Store Connect metadata/privacy label (user-side).
   zero tolerance for objectionable content…". The links are separate
   from the checkbox button so they stay tappable.
 - **Legal docs** now live in `docs/legal/` (`terms`, `privacy`,
-  `support`) and are meant to be published to the same Gists the app links to (pending the user's go-ahead as of this entry).
+  `support`) and are published to the same Gists the app links to (published with `gh gist edit` on 2026-10-01 at the user's go-ahead).
   - Terms: 13+, a zero-tolerance list of banned content, and a promise
     to review reports within 24 hours.
   - Privacy: location (place name only, never coordinates), replies,
@@ -2744,3 +2744,40 @@ ID), and the App Store Connect metadata/privacy label (user-side).
 - **`00024` — moderator alert.** Every new report pushes the
   `moderator_user_id` set in `private.app_secrets` (a one-time SQL
   insert by the user), so the 24-hour promise is keepable.
+
+### 2026-10-01 — Sign in with Apple token revocation, real App Store link, readiness verified live
+
+**Sign in with Apple token revocation (Guideline 5.1.1(v)).**
+- New Edge Function `revoke-apple-token`, deployed **with** JWT
+  verification. It exchanges the authorization code at `/auth/token`
+  and revokes the resulting refresh token at `/auth/revoke`.
+- Secrets: `SIWA_KEY_ID`, `SIWA_TEAM_ID`, `SIWA_CLIENT_ID` and
+  `SIWA_AUTH_KEY`, set from the user's `.p8` without ever printing it.
+- The key is the same one used for APNs, `FYJFG3Q2P9`. Before writing
+  the function, a probe with a bogus code got `invalid_grant` (not
+  `invalid_client`), which proves the key is enabled for Sign in with
+  Apple.
+- In the app, deleting a Sign in with Apple account first asks for a
+  fresh `authorizationCode` (`AppleReauthorizer`; cancelling that sheet
+  cancels the deletion). The code is passed to
+  `AccountRepository.deleteAccount(appleAuthorizationCode:)`, which calls
+  the function while the session is still valid, then deletes the
+  account. Revocation is best-effort, so it never blocks deleting the
+  user's data.
+- `AuthService.isSignedInWithApple` checks the session's identities.
+- Live check: the function returns 401 without auth, and with a signed-in
+  user it reaches Apple (which rejects the bogus code with
+  `invalid_grant`).
+
+**Invite link:** `AppConfig.appStoreURL` is now
+`https://apps.apple.com/app/id6816974836` (App Store Connect Apple ID),
+replacing the placeholder.
+
+**Readiness verified live, after the user applied 00022–00024 and set
+`moderator_user_id`:**
+- An unauthenticated POST to `notify-friends` gets `unauthorized`.
+- A real friend-request trigger, made with throwaway accounts that were
+  deleted afterwards, reached the function with the secret (200 in
+  `net._http_response`) and created the inbox row.
+- Bucket limits are live (5 MB and 2 MB, JPEG only).
+- The report trigger is installed and the moderator is set.
