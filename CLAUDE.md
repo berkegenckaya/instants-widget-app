@@ -2732,7 +2732,7 @@ ID), and the App Store Connect metadata/privacy label (user-side).
   zero tolerance for objectionable content…". The links are separate
   from the checkbox button so they stay tappable.
 - **Legal docs** now live in `docs/legal/` (`terms`, `privacy`,
-  `support`) and are published to the same Gists the app links to.
+  `support`) and are meant to be published to the same Gists the app links to (pending the user's go-ahead as of this entry).
   - Terms: 13+, a zero-tolerance list of banned content, and a promise
     to review reports within 24 hours.
   - Privacy: location (place name only, never coordinates), replies,
