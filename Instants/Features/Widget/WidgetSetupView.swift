@@ -79,7 +79,7 @@ struct WidgetSetupView: View {
             Text("Add the widget")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.fog)
-            Text("Long-press your home screen → tap “+” → search “Instants” → add it. It shows every friend by default — long-press the widget and choose a specific group instead if you've made one (see Widgets on your Profile). Tap the widget to cycle through that group's photos.")
+            Text("Long-press your home screen → tap “+” → search “Peek” → add it. It shows every friend by default — long-press the widget and choose a specific group instead if you've made one (see Widgets on your Profile). Tap the widget to cycle through that group's photos.")
                 .font(.subheadline)
                 .foregroundStyle(Theme.bone)
         }

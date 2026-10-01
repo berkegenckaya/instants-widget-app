@@ -74,7 +74,7 @@ struct RootView: View {
             Image(systemName: "wifi.exclamationmark")
                 .font(.largeTitle)
                 .foregroundStyle(Theme.fog)
-            Text("Couldn't reach Instants.\nCheck your connection and try again.")
+            Text("Couldn't reach Peek.\nCheck your connection and try again.")
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Theme.fog)

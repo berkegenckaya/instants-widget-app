@@ -1,4 +1,4 @@
-# Instants — Support
+# Peek — Support
 
 Need help with the app, found a bug, or want to report someone?
 

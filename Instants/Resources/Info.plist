@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Instants</string>
+	<string>Peek</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -30,17 +30,17 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>4</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>Instants uses your camera to capture the photo your friends see on their widget.</string>
+	<string>Peek uses your camera to capture the photo your friends see on their widget.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Instants uses your location only when you add a Location caption, to show the name of the place you're at. Only the place name is shared, never your exact position.</string>
+	<string>Peek uses your location only when you add a Location caption, to show the name of the place you're at. Only the place name is shared, never your exact position.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Instants can save a copy of your captured photo to your library.</string>
+	<string>Peek can save a copy of your captured photo to your library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Instants shows a few of your recent photos so you can quickly pick one to send instead of always using the camera.</string>
+	<string>Peek shows a few of your recent photos so you can quickly pick one to send instead of always using the camera.</string>
 	<key>SUPABASE_ANON_KEY</key>
 	<string>$(SUPABASE_ANON_KEY)</string>
 	<key>SUPABASE_URL</key>

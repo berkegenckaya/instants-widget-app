@@ -362,7 +362,7 @@ struct InstantWidgetView: View {
                         }
                         stackDots
                     } else {
-                        Text("Instants")
+                        Text("Peek")
                             .font(.headline)
                         Text("No new photos yet")
                             .font(.caption)
@@ -418,7 +418,7 @@ struct InstantsWidget: Widget {
         ) { entry in
             InstantWidgetView(entry: entry)
         }
-        .configurationDisplayName("Instant")
+        .configurationDisplayName("Peek")
         .description("Shows a group's members' instants — tap to see the next one.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
         // Without this, WidgetKit adds its own default padding around

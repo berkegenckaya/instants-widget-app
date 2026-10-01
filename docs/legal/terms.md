@@ -1,25 +1,25 @@
-# Instants — Terms of Use
+# Peek — Terms of Use
 
 _Last updated: October 1, 2026_
 
-By creating an account or using Instants ("the app"), you agree to these
+By creating an account or using Peek ("the app"), you agree to these
 terms. If you don't agree, don't use the app.
 
-## Who can use Instants
+## Who can use Peek
 
-You must be at least 13 years old to use Instants.
+You must be at least 13 years old to use Peek.
 
 ## Your content
 
 You own the photos, captions, replies and other content you post. By
-posting, you grant Instants a license to store your content and show it
+posting, you grant Peek a license to store your content and show it
 to the people you choose to share it with (the friends in the groups you
 pick, or — for a reply — the person whose photo you replied to), for as
 long as the content or your account exists.
 
 ## Zero tolerance for objectionable content and abusive users
 
-Instants has **zero tolerance** for objectionable content and abusive
+Peek has **zero tolerance** for objectionable content and abusive
 behavior. You may not post or send content that:
 
 - is sexually explicit, or sexualizes anyone under 18 in any way;
@@ -47,7 +47,7 @@ these terms.
 
 ## No warranty
 
-Instants is provided "as is," without warranty of any kind. It may have
+Peek is provided "as is," without warranty of any kind. It may have
 bugs or downtime, and features may change or be discontinued.
 
 ## Limitation of liability

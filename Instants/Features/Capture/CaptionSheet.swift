@@ -189,7 +189,7 @@ struct CaptionSheet: View {
         }
     }
 
-    private static let deniedMessage = "Location is off for Instants. Turn it on in Settings to add a place."
+    private static let deniedMessage = "Location is off for Peek. Turn it on in Settings to add a place."
 
     private func fetchLocation() async {
         locationError = nil

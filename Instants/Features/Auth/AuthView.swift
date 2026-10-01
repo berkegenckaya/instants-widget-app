@@ -17,7 +17,7 @@ struct AuthView: View {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 40))
                     .foregroundStyle(Theme.bone)
-                Text("Instants")
+                Text("Peek")
                     .font(.system(size: 34, weight: .semibold))
                     .foregroundStyle(Theme.bone)
                 Text("See your friends, instantly.")
@@ -118,7 +118,7 @@ struct AuthView: View {
     }
 
     private static var termsText: AttributedString {
-        let markdown = "I agree to the [Terms of Use](\(AppConfig.termsURL.absoluteString)) and [Privacy Policy](\(AppConfig.privacyPolicyURL.absoluteString)). Instants has zero tolerance for objectionable content or abusive users."
+        let markdown = "I agree to the [Terms of Use](\(AppConfig.termsURL.absoluteString)) and [Privacy Policy](\(AppConfig.privacyPolicyURL.absoluteString)). Peek has zero tolerance for objectionable content or abusive users."
         return (try? AttributedString(markdown: markdown)) ?? AttributedString(markdown)
     }
 }

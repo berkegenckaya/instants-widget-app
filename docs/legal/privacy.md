@@ -1,8 +1,8 @@
-# Instants — Privacy Policy
+# Peek — Privacy Policy
 
 _Last updated: October 1, 2026_
 
-This page explains, in plain language, what data Instants ("the app")
+This page explains, in plain language, what data Peek ("the app")
 collects and how it's used.
 
 ## What we collect
@@ -20,7 +20,7 @@ collects and how it's used.
   phone's approximate position is used on your device, through Apple's
   location services, to look up a place name (like "Kadıköy, İstanbul").
   **Only that place name is saved, as part of the caption. Your
-  coordinates are never sent to or stored by Instants.**
+  coordinates are never sent to or stored by Peek.**
 - **Replies and reactions:** emoji reactions, and the private replies you
   send to a friend's photo.
 - **Activity:** when you open a friend's photo in the app or tap through
@@ -55,7 +55,7 @@ third-party analytics or tracking, and don't sell your data.
 - **Apple** provides Sign in with Apple, push notification delivery, and
   the place-name lookup for Location captions.
 
-Neither is used by Instants for advertising or analytics.
+Neither is used by Peek for advertising or analytics.
 
 ## Keeping and deleting your data
 
@@ -66,7 +66,7 @@ photos, friendships, groups, replies, reactions and notifications.
 
 ## Children's privacy
 
-Instants is not directed at children under 13, and we don't knowingly
+Peek is not directed at children under 13, and we don't knowingly
 collect data from them.
 
 ## Contact

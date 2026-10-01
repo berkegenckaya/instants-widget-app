@@ -32,9 +32,9 @@ struct InviteFriendsButton: View {
 
     private var message: String {
         if let myUsername {
-            "Come see my instants — add me on Instants, I'm @\(myUsername)."
+            "Come see my instants — add me on Peek, I'm @\(myUsername)."
         } else {
-            "Come see my instants on Instants."
+            "Come see my instants on Peek."
         }
     }
 }
