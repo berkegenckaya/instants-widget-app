@@ -43,7 +43,10 @@
 // predates the paid account existing and is kept regardless).
 //
 // Deploy with JWT verification off — every caller is Postgres (pg_net)
-// on a row change, not a signed-in user:
+// on a row change, not a signed-in user. Since 2026-10-01 (migration
+// 00022) every caller instead sends a shared secret in `x-webhook-secret`,
+// checked by `isAuthorizedCaller` — without it this endpoint was open to
+// anyone and trusted the payload (fake friend-request / reply pushes).
 //   supabase functions deploy notify-friends --no-verify-jwt
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -59,13 +62,6 @@ Deno.serve(async (req) => {
     return json({ status: "not_configured", message: "APNs secrets not set yet — see CLAUDE.md Apple Developer Account Timing" }, 200);
   }
 
-  const payload = await req.json().catch(() => null);
-  const table: string | undefined = payload?.table;
-  const record = payload?.record;
-  if (!table || !record) {
-    return json({ status: "ignored", message: "No table/record in webhook payload" }, 200);
-  }
-
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,
     // Service role — this function runs server-side and intentionally
@@ -75,6 +71,17 @@ Deno.serve(async (req) => {
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
   );
 
+  if (!(await isAuthorizedCaller(supabase, req.headers.get("x-webhook-secret")))) {
+    return json({ status: "unauthorized" }, 401);
+  }
+
+  const payload = await req.json().catch(() => null);
+  const table: string | undefined = payload?.table;
+  const record = payload?.record;
+  if (!table || !record) {
+    return json({ status: "ignored", message: "No table/record in webhook payload" }, 200);
+  }
+
   const jwt = await buildApnsJwt({ keyId, teamId, authKeyPem });
 
   if (table === "instant_shares") {
@@ -82,6 +89,9 @@ Deno.serve(async (req) => {
   }
   if (table === "instant_replies") {
     return await handleReply({ supabase, jwt, reply: record });
+  }
+  if (table === "reports") {
+    return await handleReport({ supabase, jwt, report: record });
   }
   if (table === "instants") {
     // Pre-00021 trigger. Kept only so a database that hasn't applied
@@ -194,6 +204,31 @@ async function handleNewInstantShares(args: { supabase: ReturnType<typeof create
     (tokens ?? []).map((t) =>
       sendPush({ token: t.token, environment: t.environment, jwt, alert, contentAvailable: true, data })
     )
+  );
+  const sent = results.filter((r) => r.status === "fulfilled").length;
+  return json({ status: "ok", sent, attempted: results.length }, 200);
+}
+
+/// Tells the moderator (migration 00024's `moderator_user_id`) a report
+/// was filed, so it can be reviewed within the Terms' 24 hours.
+// deno-lint-ignore no-explicit-any
+async function handleReport(args: { supabase: ReturnType<typeof createClient>; jwt: string; report: any }): Promise<Response> {
+  const { supabase, jwt, report } = args;
+  const moderatorId: string | undefined = report.moderator_id;
+  if (!moderatorId) return json({ status: "ignored", message: "No moderator configured" }, 200);
+
+  const [{ data: tokens, error: tokensError }, reportedName] = await Promise.all([
+    supabase.from("device_tokens").select("token, environment").eq("user_id", moderatorId),
+    fetchProfileName(supabase, report.reported_user_id),
+  ]);
+  if (tokensError) return json({ status: "error", message: tokensError.message }, 500);
+
+  const alert = {
+    title: "New report to review",
+    body: `${reportedName} was reported (${report.reason}). Review it in Supabase → reports.`,
+  };
+  const results = await Promise.allSettled(
+    (tokens ?? []).map((t) => sendPush({ token: t.token, environment: t.environment, jwt, alert, data: { type: "report" } }))
   );
   const sent = results.filter((r) => r.status === "fulfilled").length;
   return json({ status: "ok", sent, attempted: results.length }, 200);
@@ -427,6 +462,35 @@ async function fetchGroupMemberUserIDs(supabase: ReturnType<typeof createClient>
 async function fetchProfileName(supabase: ReturnType<typeof createClient>, userId: string): Promise<string> {
   const { data } = await supabase.from("profiles").select("username, display_name").eq("id", userId).maybeSingle();
   return data?.display_name || data?.username || "Someone";
+}
+
+/// The expected secret, read once per function instance through the
+/// service-role-only `notify_webhook_secret()` RPC (migration 00022).
+let cachedWebhookSecret: string | null | undefined;
+
+/// True when the request carries the database's shared secret. If 00022
+/// isn't applied yet (the RPC doesn't exist) requests are still allowed,
+/// so deploying this before the migration can't stop pushes; once the
+/// migration exists, the check is enforced.
+async function isAuthorizedCaller(supabase: ReturnType<typeof createClient>, provided: string | null): Promise<boolean> {
+  if (cachedWebhookSecret === undefined) {
+    const { data, error } = await supabase.rpc("notify_webhook_secret");
+    if (error) {
+      const missing = error.code === "PGRST202" || /could not find the function/i.test(error.message);
+      if (missing) return true;
+      return false;
+    }
+    cachedWebhookSecret = typeof data === "string" && data.length > 0 ? data : null;
+  }
+  if (!cachedWebhookSecret || !provided) return false;
+  return timingSafeEqual(provided, cachedWebhookSecret);
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 function json(body: unknown, status: number): Response {

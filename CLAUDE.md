@@ -2705,3 +2705,42 @@ The user tested on device and asked to ship.
 
 **Still manual:** the App Store Connect privacy label needs Coarse
 Location. See the steps given to the user in-session.
+
+### 2026-10-01 — App Store readiness: webhook auth, terms gate, upload limits, legal docs, report alerts
+
+This came out of a pre-submission audit. Items still open after this
+entry: Sign in with Apple token revocation (needs a SIWA .p8 key from
+the user), the real App Store link for invites (needs the app's Apple
+ID), and the App Store Connect metadata/privacy label (user-side).
+
+- **SECURITY — `notify-friends` was callable by anyone** (confirmed
+  live). The function is deployed `--no-verify-jwt` and trusted any
+  payload, so anyone could push fake friend requests, or arbitrary
+  "replied:" text, to users whose ids they knew.
+  - Migration `00022` generates a random secret in `private.app_secrets`
+    (a schema not exposed through the API).
+  - It rewrites every function that posts to notify-friends so it sends
+    `x-webhook-secret` (via `notify_webhook_headers()`). The rewrite
+    works on the live definitions (`pg_get_functiondef` + replace), and
+    the migration raises an exception if any caller was missed.
+  - The function reads the expected value through the service-role-only
+    `notify_webhook_secret()` RPC and returns 401 on a mismatch. While
+    the RPC doesn't exist yet, requests are still allowed, so deploying
+    the function before the migration can't stop pushes.
+- **Guideline 1.2 — terms acceptance before sign-in.** `AuthView` now
+  has a required checkbox: "I agree to the Terms / Privacy Policy;
+  zero tolerance for objectionable content…". The links are separate
+  from the checkbox button so they stay tappable.
+- **Legal docs** now live in `docs/legal/` (`terms`, `privacy`,
+  `support`) and are published to the same Gists the app links to.
+  - Terms: 13+, a zero-tolerance list of banned content, and a promise
+    to review reports within 24 hours.
+  - Privacy: location (place name only, never coordinates), replies,
+    the notification inbox, reports/blocks, and who can see what.
+  - Support: the corrected path to account deletion.
+- **`00023` — Storage upload limits.** `instant-photos` is limited to
+  5 MB and `avatars` to 2 MB, both JPEG only. Previously anyone could
+  upload files of any size or type into their own folder.
+- **`00024` — moderator alert.** Every new report pushes the
+  `moderator_user_id` set in `private.app_secrets` (a one-time SQL
+  insert by the user), so the 24-hour promise is keepable.
