@@ -2781,3 +2781,21 @@ replacing the placeholder.
   `net._http_response`) and created the inbox row.
 - Bucket limits are live (5 MB and 2 MB, JPEG only).
 - The report trigger is installed and the moderator is set.
+
+### 2026-10-01 — Renamed to Peek; build 1.0 (4) uploaded
+
+- The app's display name is now **Peek** (App Store name "Peek: Friends
+  Widget"), chosen to avoid a Guideline 5.2 clash with Instagram's
+  "Instants". Only user-facing text changed: `CFBundleDisplayName`
+  (app + widget), permission strings, a few UI strings, the widget
+  gallery name and `docs/legal/*`. **Bundle ID, App Group, `InstantsKit`,
+  the `instants://` scheme and DB names are unchanged** (internal; the
+  bundle ID can't change after the ASC record exists anyway).
+  "instant" stays the product term for a photo.
+- Build 4 archived and uploaded (entitlements checked on app + widget).
+- Drafts added: `docs/app-review-notes.md` (needs `<DEMO_USERNAME>`),
+  `docs/app-store-listing.md`.
+- **Legal Gists not yet re-published** with the Peek rename — ask the
+  user first (see release procedure).
+- App Store screenshots: to be made in Claude Design from real device
+  captures supplied by the user.
