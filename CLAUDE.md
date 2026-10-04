@@ -2799,3 +2799,18 @@ replacing the placeholder.
   user first (see release procedure).
 - App Store screenshots: to be made in Claude Design from real device
   captures supplied by the user.
+
+### 2026-10-04 — App Store review: Guideline 2.1 info request, demo system
+
+- Build 1.0 (4) is submitted. Apple asked for more information (new
+  developer account): a device screen recording, purpose/audience,
+  access steps, external services, regional differences. Answered with
+  `docs/app-review-reply.md` + a recording from `docs/review-video-script.md`.
+- A reviewer can't be given credentials (Sign in with Apple only), so
+  migration `00025_app_review_demo.sql` auto-accepts friend requests sent to
+  `@peekdemo`, befriends the requester with `demo.ada` and `demo.luca`, and a
+  pg_cron job refreshes their photos hourly (the 2h visibility window would
+  otherwise leave the feed empty). Verified with a throwaway account.
+  **Remove after review** (steps in the migration header).
+- The migration was applied by the user in the SQL Editor; an automated
+  prod apply was refused as a security-weakening change.
