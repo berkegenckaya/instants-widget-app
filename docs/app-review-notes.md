@@ -4,7 +4,7 @@
 
 **What the app does:** Friends share a photo ("instant") that appears on each other's home-screen widget. Add the widget: long-press the home screen → "+" → search "Peek".
 
-**Demo friend (so the app isn't empty):** After you sign in and choose a username, please send a friend request to **@BerkeDev**. We will accept it within the review window, and that account has already posted an instant, which will then show in the Social tab and on the widget. (Social tab → Friends → search username → Add.)
+**Demo friend (so the app isn't empty):** After you sign in and choose a username, please send a friend request to **@peekdemo**. It is accepted automatically (a few seconds), and you will then see photos from three demo friends in the Social tab and on the widget. (Social tab → Friends → search username → Add.)
 
 **Camera / Photos:** Capture tab uses the camera; if unavailable, recent photos can be picked instead. Photo-library access is optional.
 
