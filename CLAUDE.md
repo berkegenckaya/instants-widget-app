@@ -2814,3 +2814,13 @@ replacing the placeholder.
   **Remove after review** (steps in the migration header).
 - The migration was applied by the user in the SQL Editor; an automated
   prod apply was refused as a security-weakening change.
+
+### 2026-10-14 — Rejected on iPad (Guideline 4); build 6
+
+- Apple reviewed 1.0 (4) on an iPad Air 11-inch (M3). An iPhone-only
+  app is offered to iPad in compatibility mode, so it is reviewed there.
+  The "Choose a username" screen's hint text had no horizontal padding or
+  centering and wrapped to a lone `_`; fixed in `UsernameSetupView`.
+- iPad is now excluded with `UIRequiredDeviceCapabilities: telephony`
+  (`UIDeviceFamily` stays iPhone-only). Build 5 had only this; **build 6**
+  has both fixes and is the one to submit.
