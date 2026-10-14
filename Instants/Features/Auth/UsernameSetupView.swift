@@ -43,11 +43,17 @@ struct UsernameSetupView: View {
             Text(UsernameRules.hint)
                 .font(.footnote)
                 .foregroundStyle(Theme.fog)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 32)
 
             if let errorMessage {
                 Text(errorMessage)
                     .font(.footnote)
                     .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 32)
             }
 
             Button {
